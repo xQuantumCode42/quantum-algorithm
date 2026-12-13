@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import ReactMarkdown from "react-markdown";
 import "./style.css";
 
@@ -12,19 +12,36 @@ type Note = { problem: string; topic: string; language: string; date: string; re
 type AppState = {
   problems: Problem[]; topics: Record<string, { name: string; slug: string; cf: string }>; focuses: Record<string, string>;
   results: [string, string][]; languages: string[]; notes: [string, Note][]; path: string;
-  lc: string; cf: string; synced: number; cf_catalog: number;
+  lc: string; cf: string; synced: number; lc_synced: number; cf_catalog: number;
   ai: { connected: boolean; registered: boolean; email: string; selected: string; models: { slug: string; name: string }[] };
 };
 type Selection = { items: Problem[]; reason: string; source?: string };
 type Exchange = { question: string; reply: string; source: string };
+type Preferences = { topic: string; platform: string; language: string; level: number; aiPick: boolean };
+type ImportSummary = {
+  newNotes: number; duplicateNotes: number; conflictingNotes: number;
+  newSolvedProblems: number; duplicateSolvedProblems: number;
+};
 
 const platform = { lc: "LeetCode", cf: "Codeforces" };
+const importListLabel = (judge: keyof typeof platform) => `匯入 ${platform[judge]} 題單`;
 const command = <T,>(name: string, data?: Record<string, unknown>) => invoke<T>(name, data);
 const payload = <T,>(name: string, data: object) => command<T>(name, { data });
 const stars = (level: number) => level + " ★ · " + ["Easy", "Medium", "Hard"][Math.floor((level - 1) / 3)];
 const openJudge = (platform: string, action: string, topic = "") =>
   command<void>("open_judge", { platform, action, topic });
 const empty: Selection = { items: [], reason: "" };
+const backupFilters = [{ name: "JSON 備份", extensions: ["json"] }];
+const preferencesKey = "quantum-recommendation-preferences";
+const defaultPreferences: Preferences = { topic: "binary", platform: "all", language: "Python3", level: 2, aiPick: true };
+
+function savedPreferences(): Preferences {
+  try {
+    return JSON.parse(localStorage.getItem(preferencesKey) || "null") || defaultPreferences;
+  } catch {
+    return defaultPreferences;
+  }
+}
 
 function Select({ label, options, value, change }: {
   label: string; options: [string, string][]; value: string; change: (value: string) => void;
@@ -49,10 +66,11 @@ function Markdown({ text }: { text: string }) {
 function App() {
   const [data, setData] = useState<AppState>();
   const [page, setPage] = useState<Page>("practice");
-  const [topic, setTopic] = useState("binary");
-  const [language, setLanguage] = useState("Python3");
-  const [judge, setJudge] = useState("all");
-  const [level, setLevel] = useState("2");
+  const [initial] = useState(savedPreferences);
+  const [topic, setTopic] = useState(initial.topic);
+  const [language, setLanguage] = useState(initial.language);
+  const [judge, setJudge] = useState(initial.platform);
+  const [level, setLevel] = useState(String(initial.level));
   const [practiceTopic, setPracticeTopic] = useState("binary");
   const [selection, setSelection] = useState(empty);
   const [problem, setProblem] = useState<Problem>();
@@ -67,7 +85,7 @@ function App() {
   const [result, setResult] = useState("stuck");
   const [showNote, setShowNote] = useState(false);
   const [viewNote, setViewNote] = useState("");
-  const [aiPick, setAiPick] = useState(true);
+  const [aiPick, setAiPick] = useState(initial.aiPick);
   const [planWelcome, setPlanWelcome] = useState(false);
   const [busy, setBusy] = useState<{ label: string; location: "page" | "question" }>();
   const [status, setStatus] = useState<{ text: string; error: boolean }>();
@@ -75,6 +93,9 @@ function App() {
   const [cf, setCf] = useState("");
   const [notesPath, setNotesPath] = useState("");
   const [find, setFind] = useState("");
+  const [leetcodeList, setLeetcodeList] = useState("");
+  const [leetcodeSnapshotText, setLeetcodeSnapshotText] = useState("");
+  const [showLeetcodeImport, setShowLeetcodeImport] = useState(false);
 
   const notify = (text: string) => setStatus({ text, error: false });
   const error = (reason: unknown) => setStatus({ text: String(reason), error: true });
@@ -101,9 +122,11 @@ function App() {
       setLc(state.lc);
       setCf(state.cf);
       setNotesPath(state.path);
-      const picks = await payload<Selection>("recommend", { topic: "binary", platform: "all", language: "Python3", level: 2 });
+      const picks = await payload<Selection>("recommend", {
+        topic: initial.topic, platform: initial.platform, language: initial.language, level: initial.level,
+      });
       setSelection(picks);
-      choose(picks.items[0], "Python3", "binary");
+      choose(picks.items[0], initial.language, initial.topic);
     }
     void init().catch(error);
   }, []);
@@ -129,11 +152,81 @@ function App() {
   function recommend() {
     if (!confirmSwitch()) return;
     void run("正在選題…", async () => {
-      const picks = await payload<Selection>("recommend", {
-        topic, platform: judge, language, level: Number(level), ai: !!data?.ai.connected && aiPick,
-      });
+      const preferences = { topic, platform: judge, language, level: Number(level), aiPick };
+      const picks = await payload<Selection>("recommend", { ...preferences, ai: !!data?.ai.connected && aiPick });
+      localStorage.setItem(preferencesKey, JSON.stringify(preferences));
       setSelection(picks);
       choose(picks.items[0], language, topic);
+    });
+  }
+
+  function exportBackup() {
+    void run("正在匯出備份…", async () => {
+      const path = await save({ title: "匯出個人歷史題庫", defaultPath: "quantum-algorithm-backup.json", filters: backupFilters });
+      if (!path) return;
+      await command("export_backup", { path, preferences: { topic, platform: judge, language, level: Number(level), aiPick } });
+      notify("已匯出個人歷史題庫。");
+    });
+  }
+
+  function importBackup() {
+    void run("正在讀取備份…", async () => {
+      const path = await open({ title: "匯入 JSON 備份", filters: backupFilters });
+      if (typeof path !== "string") return;
+      const { digest, summary } = await command<{ digest: string; summary: ImportSummary }>("preview_backup", { path });
+      const preview = [
+        `練習筆記：新增 ${summary.newNotes} 筆、重複 ${summary.duplicateNotes} 筆、衝突 ${summary.conflictingNotes} 筆。`,
+        `平台已完成題目：新增 ${summary.newSolvedProblems} 道、重複 ${summary.duplicateSolvedProblems} 道。`,
+        "同名異內容的筆記會另存副本。備份中的推薦偏好會套用到練習工作區。",
+      ].join("\n\n");
+      if (!window.confirm(preview + "\n\n確定合併備份？")) return;
+      const result = await command<{ preferences: Preferences; summary: ImportSummary }>("import_backup", { path, digest });
+      const preferences = result.preferences;
+      setTopic(preferences.topic);
+      setJudge(preferences.platform);
+      setLanguage(preferences.language);
+      setLevel(String(preferences.level));
+      setAiPick(preferences.aiPick);
+      localStorage.setItem(preferencesKey, JSON.stringify(preferences));
+      const state = await command<AppState>("app_state");
+      setData(state);
+      setLc(state.lc);
+      setCf(state.cf);
+      notify(`已匯入 ${result.summary.newNotes + result.summary.conflictingNotes} 份筆記和 ${result.summary.newSolvedProblems} 道已完成題目。`);
+    });
+  }
+
+  function requirePlatformAccount(judge: keyof typeof platform) {
+    if (data?.[judge]) return true;
+    setPage("settings");
+    notify(`請先儲存 ${platform[judge]} 使用者名稱，再匯入已完成題目。`);
+    return false;
+  }
+
+  async function showPlatformImportResult(judge: keyof typeof platform, count: number) {
+    await refresh();
+    notify(count ? `已新增 ${count} 道 ${platform[judge]} 已完成題目，後續推薦會自動排除。`
+      : `這次沒有新增 ${platform[judge]} 已完成題目。`);
+  }
+
+  function importPlatform(judge: keyof typeof platform, list?: string) {
+    if (!requirePlatformAccount(judge)) return;
+    void run(`正在匯入 ${platform[judge]} 已完成題目…`, async () => {
+      const count = list === undefined ? await command<number>("import_platform", { platform: judge })
+        : await command<number>("import_leetcode_list", { list });
+      await showPlatformImportResult(judge, count);
+      if (list !== undefined) setLeetcodeList("");
+    });
+  }
+
+  function importLeetcodeSnapshot(text?: string) {
+    if (!requirePlatformAccount("lc")) return;
+    void run("正在匯入 LeetCode 完整題單…", async () => {
+      const path = text === undefined ? await open({ title: "選取 LeetCode 題單檔案（JSON 或 HTML）" }) : undefined;
+      if (text === undefined && typeof path !== "string") return;
+      const count = await command<number>("import_leetcode_snapshot", { path, text });
+      await showPlatformImportResult("lc", count);
+      if (text !== undefined) setLeetcodeSnapshotText("");
     });
   }
   function coach(task: "chat" | "review" | "draft") {
@@ -256,19 +349,53 @@ function App() {
   if (data && page === "notes") {
     const notes = data.notes.filter(([, n]) => {
       const p = data.problems.find(p => p.id === n.problem);
-      return [p?.title, n.observation, data.focuses[n.focus], n.language].join(" ").toLowerCase().includes(find.trim().toLowerCase());
+      return [p?.title, n.problem, n.observation, data.focuses[n.focus], n.language].join(" ").toLowerCase().includes(find.trim().toLowerCase());
     });
     const current = notes.find(([file]) => file === viewNote) || notes[0];
-    content = <><header className="heading"><div><h1>練習筆記</h1><p className="path">{data.path}</p></div>
-      <button onClick={() => void run("正在開啟資料夾…", () => command("open_notes"))}>開啟資料夾 ↗</button></header>
+    content = <><header className="heading"><div><h1>練習筆記</h1><p className="path">{data.path}</p></div></header>
+      <div className="row" role="group" aria-label="歷史紀錄操作">
+        <button type="button" disabled={!!busy} onClick={importBackup}>匯入 JSON 備份</button>
+        <button type="button" disabled={!!busy} onClick={exportBackup}>匯出個人歷史題庫</button>
+        <button type="button" disabled={!!busy} aria-expanded={showLeetcodeImport} aria-controls="leetcode-import"
+          onClick={() => setShowLeetcodeImport(open => !open)}>{importListLabel("lc")}</button>
+        <button type="button" disabled={!!busy} onClick={() => importPlatform("cf")}>{importListLabel("cf")}</button>
+        <button type="button" disabled={!!busy} onClick={() => void run("正在開啟資料夾…", () => command("open_notes"))}>開啟資料夾 ↗</button>
+      </div>
+      {showLeetcodeImport && <section className="section" id="leetcode-import" aria-label="LeetCode 已完成題單">
+        <p className="muted">登入 LeetCode 後開啟題目資料。可用 Ctrl+S 儲存成 HTML 或 JSON，也可直接貼上頁面顯示的 JSON。</p>
+        <div className="row action-row">
+          <button type="button" disabled={!!busy} onClick={() => void run("正在開啟 LeetCode 題目資料…", () => openJudge("lc", "problem-data"))}>開啟 LeetCode 題目資料 ↗</button>
+          <button type="button" disabled={!!busy} onClick={() => importLeetcodeSnapshot()}>選取題單檔案</button>
+          <button type="button" disabled={!!busy} onClick={() => importPlatform("lc")}>同步近期公開題單</button>
+        </div>
+        <details className="section">
+          <summary>貼上題單 JSON</summary>
+          <form onSubmit={event => { event.preventDefault(); importLeetcodeSnapshot(leetcodeSnapshotText); }}>
+            <label className="field">複製題目資料頁上從大括號開始的完整 JSON
+              <textarea rows={4} value={leetcodeSnapshotText} onChange={event => setLeetcodeSnapshotText(event.target.value)} spellCheck={false} />
+            </label>
+            <button disabled={!!busy || !leetcodeSnapshotText.trim()}>匯入貼上的題單</button>
+          </form>
+        </details>
+        <details className="section">
+          <summary>貼上已完成題目網址</summary>
+          <form onSubmit={event => { event.preventDefault(); importPlatform("lc", leetcodeList); }}>
+            <label className="field">每行貼上一個已完成題目的網址或 slug
+              <textarea rows={4} value={leetcodeList} onChange={event => setLeetcodeList(event.target.value)}
+                placeholder="https://leetcode.com/problems/two-sum/" spellCheck={false} />
+            </label>
+            <button disabled={!!busy || !leetcodeList.trim()}>匯入題單</button>
+          </form>
+        </details>
+      </section>}
       <div className="practice-grid"><section className="panel">
         <label className="field">搜尋筆記<input value={find} onChange={e => setFind(e.target.value)} placeholder="題目、語言或卡點"/></label>
         {!notes.length && <p className="muted">{data.notes.length ? "沒有符合的筆記。" : "還沒有練習筆記。"}</p>}
         {notes.map(([file, n]) => <button key={file} className="candidate" aria-pressed={file === current?.[0]} onClick={() => setViewNote(file)}>
-          <span>{data.problems.find(p => p.id === n.problem)?.title}</span><small>{n.date.slice(0, 10)} · {data.focuses[n.focus]}</small></button>)}
+          <span>{data.problems.find(p => p.id === n.problem)?.title ?? n.problem}</span><small>{n.date.slice(0, 10)} · {data.focuses[n.focus] ?? n.focus}</small></button>)}
       </section>
       {current && <article className="panel"><div className="row title-row">
-        <h2>{data.problems.find(p => p.id === current[1].problem)?.title}</h2>
+        <h2>{data.problems.find(p => p.id === current[1].problem)?.title ?? current[1].problem}</h2>
         <button type="button" className="danger" disabled={!!busy} onClick={() => deleteNote(current[0])}>刪除筆記</button>
         </div>
         <p className="muted">{current[1].language} · {data.results.find(([id]) => id === current[1].result)?.[1]}</p>
@@ -288,26 +415,23 @@ function App() {
         <div className="row action-row">
           <button type="button" onClick={() => void run("正在開啟 LeetCode…", () => openJudge("lc", "account"))}>登入 LeetCode ↗</button>
           <button type="button" disabled={!data.lc} onClick={() => void run("正在開啟個人頁…", () => openJudge("lc", "profile"))}>開啟已儲存的個人頁 ↗</button>
+          <button type="button" disabled={!!busy} onClick={() => { setShowLeetcodeImport(true); setPage("notes"); }}>{importListLabel("lc")}</button>
         </div>
-        <p className="muted">帳號登入在 LeetCode 網站完成。App 使用內建選題與官方主題頁，練習結果由筆記記錄。</p>
+        <p className="muted">已記錄 {data.lc_synced} 道已完成題。完整題單可到「練習筆記」從登入後儲存的 LeetCode 題目資料匯入。</p>
         <label className="field">Codeforces handle<input value={cf} onChange={e => setCf(e.target.value)} maxLength={50}/></label>
         <div className="row action-row">
           <button type="button" onClick={() => void run("正在開啟 Codeforces…", () => openJudge("cf", "account"))}>登入 Codeforces ↗</button>
           <button type="button" disabled={!data.cf} onClick={() => void run("正在開啟個人頁…", () => openJudge("cf", "profile"))}>開啟已儲存的個人頁 ↗</button>
+          <button type="button" disabled={!!busy || !data.cf || cf !== data.cf} onClick={() => importPlatform("cf")}>{importListLabel("cf")}</button>
         </div>
-        <p className="muted">匿名題庫快取 {data.cf_catalog} 題。儲存 handle 後可同步最近 500 筆公開提交，目前記錄 {data.synced} 道 Accepted 題。</p>
+        <p className="muted">已記錄 {data.synced} 道已完成題。匿名題庫快取 {data.cf_catalog} 題。</p>
         <label className="field">Markdown 資料夾<input value={notesPath} onChange={e => setNotesPath(e.target.value)} placeholder="留空使用預設位置"/></label>
         <p className="muted">可直接選擇舊版 notes/ 或 Obsidian vault。切換位置後會讀取該處的筆記。</p>
         <div className="row action-row"><button className="primary" disabled={!!busy}>儲存設定</button>
           <button type="button" disabled={!!busy} onClick={() => void run("正在選擇資料夾…", async () => {
             const path = await open({ directory: true, title: "選擇 Markdown 筆記資料夾" });
             if (typeof path === "string") setNotesPath(path);
-          })}>瀏覽…</button>
-          <button type="button" disabled={!!busy || !data.cf || cf !== data.cf} onClick={() => void run("正在同步 Codeforces…", async () => {
-            const count = await command<number>("sync_codeforces");
-            await refresh();
-            notify("已同步 " + count + " 道 Accepted 題目。");
-          })}>同步 Codeforces</button></div>
+          })}>瀏覽…</button></div>
       </form>
       <section className="panel">
         <h2>ChatGPT 訂閱</h2>

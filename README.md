@@ -1,0 +1,30 @@
+# Quantum Algorithm Desktop
+
+Windows x64 桌面版。從 GitHub Releases 取得執行檔後雙擊開啟。系統需要 Microsoft Edge WebView2 Runtime。Windows 版使用 Tauri、React、TypeScript 和 Rust。
+
+- 下拉選單收錄 LeetCode 官方列出的語言及題庫標籤。每個標籤可開啟官方主題頁。內建 LeetCode 題目是精選子集。
+- 難度為 1–9 星。LeetCode 的 Easy／Medium／Hard 分別對應 1–3／4–6／7–9 星，內建題目使用 App 評級。Codeforces 使用官方 rating 分段。
+- 儲存平台帳號後，在「練習筆記 → 匯入 Codeforces 題單」匯入公開紀錄中的已完成題。Codeforces 題庫可在練習區下載，下載後可離線選題。
+- LeetCode 的公開帳號同步只涵蓋近期題目。要匯入完整題單，先在系統瀏覽器登入 LeetCode，再從「練習筆記 → 匯入 LeetCode 題單」開啟題目資料。可用 Ctrl+S 儲存，再選「選取題單檔案」，支援 JSON 和包含題單的 HTML。也可複製資料頁上的完整 JSON，使用「貼上題單 JSON」。App 會核對登入帳號與完成題數。如果你曾把進度分到不同的 LeetCode Session，可以分別儲存和匯入，題單會合併。
+- 平台匯入每題只保存一筆題目識別碼，推薦會排除題單中的題目。App 的練習筆記用於判斷是否獨立完成及要驗證的卡點。
+- 「練習筆記」上方可匯出個人歷史題庫或匯入 JSON 備份。備份包含練習筆記、平台已完成題單、推薦偏好及下載的 Codeforces 題庫。舊版備份中的 Accepted 紀錄會在還原時轉成去重題單。
+- 到「設定 → ChatGPT 訂閱」點 Continue with ChatGPT，使用系統瀏覽器登入並同意訂閱用量。App 使用該帳號提供的模型。登入憑證保留在當次工作階段，重開 App 後需重新授權。
+- 筆記預設放在 App 的本機資料目錄下。可在設定切換到 Obsidian vault 或專案既有的 notes/。
+- 從「練習筆記」刪除的檔案會移到筆記資料夾內的 .quantum-trash。要復原時，把 Markdown 檔移回筆記資料夾即可。
+
+## 從原始碼建置
+
+安裝 Node.js、Rust，以及對應平台的 Tauri [建置工具](https://v2.tauri.app/start/prerequisites/)。
+
+```powershell
+npm ci
+.\scripts\package-release.ps1
+```
+
+每次更新 Windows 發布檔時，執行上面的腳本。它會檢查型別、建置前端及 Windows x64 EXE，接著依 Tauri 版本更新 `release/<版本>/` 裡的 EXE、ZIP 和 `SHA256SUMS.txt`。Cargo 的原始 EXE 會保留在 `src-tauri/target/release/quantum-algorithm.exe`，兩個位置都由 Git 忽略。若已有驗證過的建置，可加上 `-PackageOnly` 重新打包。
+
+## 專案結構
+
+- src/ 包含 React／TypeScript 介面。
+- src-tauri/ 包含 Rust 應用邏輯、題庫和 Tauri 設定。
+- release/ 用於存放本機發佈檔。
