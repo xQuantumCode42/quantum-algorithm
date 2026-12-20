@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown from "./rich-markdown";
 import "./style.css";
 
 type Page = "practice" | "notes" | "settings";
@@ -57,8 +57,6 @@ function Markdown({ text }: { text: string }) {
   return <div className="markdown">
     <ReactMarkdown skipHtml components={{
       a: ({ children }) => <span>{children}</span>,
-      img: ({ alt }) => <span>{alt}</span>,
-      pre: ({ children }) => <pre className="code-block">{children}</pre>,
     }}>{text}</ReactMarkdown>
   </div>;
 }
