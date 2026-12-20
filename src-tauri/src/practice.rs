@@ -219,7 +219,7 @@ fn sample_cases(html: &str, codeforces: bool) -> Vec<Value> {
 
 async fn problem_page(link: &str) -> Result<String> {
     // Only the problem links recognized by the catalog are requested.
-    let (_, _, url) = crate::problem_link(link).ok_or("不支援的題目網址。")?;
+    let (_, _, url) = crate::problem_link::problem_link(link).ok_or("不支援的題目網址。")?;
     fetch_page(url.trim_end_matches('/')).await
 }
 
@@ -308,7 +308,7 @@ async fn codeforces_content(id: &str, url: &str) -> Result<(String, Vec<Value>)>
 }
 
 pub async fn problem_statement(problem: &crate::Problem) -> Option<String> {
-    let (id, platform, url) = crate::problem_link(&problem.url)?;
+    let (id, platform, url) = crate::problem_link::problem_link(&problem.url)?;
     if platform == "cf" {
         return codeforces_content(&id, &url)
             .await
@@ -348,7 +348,7 @@ pub async fn problem_statement(problem: &crate::Problem) -> Option<String> {
 pub async fn import_samples(app: State<'_, App>, id: String) -> Result<Vec<Value>> {
     let problem = app.problem(&id)?;
     if problem.platform == "cf" {
-        let (id, _, url) = crate::problem_link(&problem.url).ok_or("不支援的題目網址。")?;
+        let (id, _, url) = crate::problem_link::problem_link(&problem.url).ok_or("不支援的題目網址。")?;
         let (_, samples) = codeforces_content(&id, &url).await?;
         if samples.is_empty() {
             return Err("這道題沒有可匯入的範例。".into());
