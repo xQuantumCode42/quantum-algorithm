@@ -1,7 +1,7 @@
-use super::{external, write_atomic, App, Problem, Result};
+use super::{external, io_error, write_atomic, App, Problem, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::{BTreeMap, HashSet}, fs, path::Path};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,7 +14,7 @@ pub struct Topic {
 
 pub type Topics = BTreeMap<String, Topic>;
 
-fn identifier(input: &str) -> bool {
+pub(crate) fn identifier(input: &str) -> bool {
     !input.is_empty() && input.len() <= 50 && input.bytes().all(|b|
         b.is_ascii_alphanumeric() || b"_.-".contains(&b)) && input != "." && input != ".."
 }
@@ -23,6 +23,7 @@ fn identifier(input: &str) -> bool {
 pub fn open_judge(window: AppHandle, app: State<App>, platform: String, action: String, topic: String) -> Result<()> {
     let url = match (platform.as_str(), action.as_str()) {
         ("lc", "account") => "https://leetcode.com/accounts/login/".to_string(),
+        ("lc", "problem-data") => "https://leetcode.com/api/problems/all/".to_string(),
         ("cf", "account") => "https://codeforces.com/enter".to_string(),
         ("lc", "profile") | ("cf", "profile") => {
             let config = app.settings.lock().unwrap();
@@ -68,16 +69,32 @@ fn problem(row: &Value, topics: &Topics) -> Option<Problem> {
 }
 
 pub fn load_cache(dir: &Path, topics: &Topics) -> Vec<Problem> {
-    let Ok(file) = fs::File::open(dir.join("codeforces-catalog.json")) else { return Vec::new(); };
-    let Ok(rows) = serde_json::from_reader::<_, Vec<Value>>(file) else { return Vec::new(); };
+    let rows = read_cache(dir).unwrap_or_default();
     rows.iter().filter_map(|r| problem(r, topics)).collect()
 }
 
-#[tauri::command]
-pub async fn refresh_codeforces_catalog(app: State<'_, App>) -> Result<usize> {
-    let data = external(app.http.get("https://codeforces.com/api/problemset.problems")).await?;
-    let rows = data["result"]["problems"].as_array().filter(|_| data["status"] == "OK")
-        .ok_or("Codeforces 沒有回傳題庫。")?;
+pub(crate) fn read_cache(dir: &Path) -> Result<Vec<Value>> {
+    match fs::File::open(dir.join("codeforces-catalog.json")) {
+        Ok(file) => serde_json::from_reader(file).map_err(|e| format!("無法讀取 Codeforces 題庫：{e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(io_error(e)),
+    }
+}
+
+fn cache_key(row: &Value) -> Option<(u64, &str)> {
+    Some((row["contestId"].as_u64()?, row["index"].as_str().filter(|index| identifier(index))?))
+}
+
+pub(crate) fn restore_cache(app: &App, incoming: &[Value]) -> Result<()> {
+    let current = read_cache(&app.dir)?;
+    let mut known: HashSet<_> = current.iter().filter_map(cache_key).collect();
+    let mut rows = current.clone();
+    rows.extend(incoming.iter().filter(|row| cache_key(row).is_some_and(|key| known.insert(key))).cloned());
+    save_cache(app, &rows)?;
+    Ok(())
+}
+
+fn save_cache(app: &App, rows: &[Value]) -> Result<usize> {
     let problems: Vec<_> = rows.iter().filter_map(|r| problem(r, &app.catalog.topics)).collect();
     if problems.is_empty() { return Err("Codeforces 題庫沒有可用的分級題目。".into()); }
     let serialized = serde_json::to_string(rows).map_err(|e| e.to_string())?;
@@ -85,6 +102,15 @@ pub async fn refresh_codeforces_catalog(app: State<'_, App>) -> Result<usize> {
     let count = problems.len();
     *app.remote.lock().unwrap() = problems;
     Ok(count)
+}
+
+#[tauri::command]
+pub async fn refresh_codeforces_catalog(app: State<'_, App>) -> Result<usize> {
+    let data = external(app.http.get("https://codeforces.com/api/problemset.problems")).await?;
+    let rows = data["result"]["problems"].as_array().filter(|_| data["status"] == "OK")
+        .ok_or("Codeforces 沒有回傳題庫。")?;
+    let _history = app.history_io.lock().unwrap();
+    save_cache(&app, rows)
 }
 
 #[cfg(test)]

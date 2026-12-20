@@ -3,6 +3,7 @@
 mod chatgpt;
 mod judges;
 mod practice;
+mod history;
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,9 @@ struct Settings {
     notes: String,
     lc: String,
     cf: String,
-    cf_solved: HashSet<String>,
+    solved_problems: history::Accounts,
+    #[serde(flatten, skip_serializing)]
+    legacy_history: history::LegacyHistory,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,11 +63,11 @@ struct Note {
 struct App {
     dir: PathBuf,
     settings: Mutex<Settings>,
+    history_io: Mutex<()>,
     chatgpt: tokio::sync::Mutex<Option<chatgpt::Session>>,
     chatgpt_restore_attempted: Mutex<bool>,
     remote: Mutex<Vec<Problem>>,
     added: Mutex<Vec<Problem>>,
-    note_writes: Mutex<()>,
     catalog: Catalog,
     http: reqwest::Client,
 }
@@ -97,17 +100,17 @@ impl App {
             let filename = entry.file_name().to_string_lossy().into_owned();
             if !filename.starts_with("qa-") || !filename.ends_with(".md") { continue; }
             let Ok(text) = fs::read_to_string(entry.path()) else { continue; };
-            let Some(first) = text.lines().next() else { continue; };
-            let Some(meta) = first.strip_prefix(MARKER).and_then(|s| s.strip_suffix(" -->")) else { continue; };
-            let Ok(mut note) = serde_json::from_str::<Note>(meta) else { continue; };
-            if self.problem(&note.problem).is_err() || !self.catalog.focuses.contains_key(&note.focus) { continue; }
+            let Some(mut note) = parse_note(&text) else { continue; };
             let normalized = text.replace("\r\n", "\n");
             if let Some((_, observation)) = normalized.split_once("\n## 學習觀察\n") {
                 note.observation = observation.trim().chars().take(6000).collect();
             }
             notes.push((filename, note));
         }
-        notes.sort_by(|a, b| b.1.date.cmp(&a.1.date));
+        notes.sort_by(|a, b| {
+            let time = |note: &Note| chrono::DateTime::parse_from_rfc3339(&note.date).ok();
+            time(&b.1).cmp(&time(&a.1)).then_with(|| b.1.date.cmp(&a.1.date)).then_with(|| b.0.cmp(&a.0))
+        });
         Ok(notes)
     }
 
@@ -115,6 +118,11 @@ impl App {
         let data = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
         write_atomic(&self.dir.join(".quantum-settings.json"), &data)
     }
+}
+
+fn parse_note(content: &str) -> Option<Note> {
+    let metadata = content.lines().next()?.strip_prefix(MARKER)?.strip_suffix(" -->")?;
+    serde_json::from_str(metadata).ok()
 }
 
 fn write_atomic(path: &Path, contents: &str) -> Result<()> {
@@ -156,12 +164,15 @@ async fn app_state(app: State<'_, App>) -> Result<Value> {
         "topics": app.catalog.topics, "focuses": app.catalog.focuses,
         "results": RESULTS, "languages": LANGUAGES, "problems": problems,
         "notes": notes, "path": path, "lc": config.lc, "cf": config.cf,
-        "synced": config.cf_solved.len(), "ai": ai, "cf_catalog": remote.len()
+        "synced": history::solved(&config, "cf").map_or(0, |ids| ids.len()),
+        "lc_synced": history::solved(&config, "lc").map_or(0, |ids| ids.len()),
+        "ai": ai, "cf_catalog": remote.len()
     }))
 }
 
 #[tauri::command]
 fn save_settings(app: State<App>, data: Value) -> Result<()> {
+    let _history = app.history_io.lock().unwrap();
     let lc = text(&data, "lc", 50)?;
     let cf = text(&data, "cf", 50)?;
     let notes = text(&data, "notes", 4096)?;
@@ -177,7 +188,6 @@ fn save_settings(app: State<App>, data: Value) -> Result<()> {
     }
     let mut settings = app.settings.lock().unwrap();
     let mut next = settings.clone();
-    if next.cf != cf { next.cf_solved.clear(); }
     next.cf = cf;
     next.lc = lc;
     next.notes = notes;
@@ -305,6 +315,14 @@ async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
             else { "這個主題目前沒有可直接推薦的題目。可開啟平台題庫瀏覽。" };
         return Ok(json!({"items": [], "reason": reason}));
     }
+    {
+        let settings = app.settings.lock().unwrap();
+        let lists = [history::solved(&settings, "lc"), history::solved(&settings, "cf")];
+        candidates.retain(|p| !lists.iter().flatten().any(|ids| ids.contains(&p.id)));
+    }
+    if candidates.is_empty() {
+        return Ok(json!({"items":[],"reason":"符合條件的題目都已列入平台已完成題單。可以改選主題或平台。"}));
+    }
     if topic == "random" {
         let mut topics: Vec<_> = candidates.iter().flat_map(|p| std::iter::once(&p.topic).chain(&p.tags))
             .filter(|id| app.catalog.topics.contains_key(*id)
@@ -317,9 +335,9 @@ async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
     }
     let all_notes = app.notes()?;
     let history: Vec<_> = all_notes.iter().map(|(_, n)| n)
+        .filter(|n| app.catalog.focuses.contains_key(&n.focus) && RESULTS.iter().any(|(id, _)| *id == n.result))
         .filter(|n| n.topic == topic && (n.language == lang || (n.language == "Python" && lang == "Python3"))).collect();
-    let mut solved = app.settings.lock().unwrap().cf_solved.clone();
-    solved.extend(history.iter().filter(|n| n.result != "stuck").map(|n| n.problem.clone()));
+    let solved: HashSet<_> = history.iter().filter(|n| n.result != "stuck").map(|n| n.problem.as_str()).collect();
     let mut seen = HashSet::new();
     let recent: Vec<_> = history.iter().copied().filter(|n| seen.insert(n.problem.as_str())).take(8).collect();
     let gaps: Vec<_> = recent.iter().filter(|n| n.result != "solo").collect();
@@ -328,8 +346,8 @@ async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
     let count = gaps.iter().filter(|n| n.focus == focus).count();
     let target = if !codeforces && recent.len() >= 2 && recent[..2].iter().all(|n| n.result == "solo") { (level + 1).min(9) } else { level };
     let last = history.first().map(|n| n.problem.as_str()).unwrap_or_default();
-    let fresh = candidates.iter().any(|p| !solved.contains(&p.id));
-    if fresh { candidates.retain(|p| !solved.contains(&p.id)); }
+    let fresh = candidates.iter().any(|p| !solved.contains(p.id.as_str()));
+    if fresh { candidates.retain(|p| !solved.contains(p.id.as_str())); }
     let difficulty = |p: &Problem| if codeforces { p.rating.unwrap_or_default() } else { u64::from(p.level) };
     candidates.sort_by_key(|p| {
         let distance = difficulty(p).abs_diff(target);
@@ -437,7 +455,7 @@ fn reopen_problem(app: State<App>, id: String) -> Result<Problem> {
 
 #[tauri::command]
 fn save_note(app: State<App>, data: Value) -> Result<String> {
-    let _write = app.note_writes.lock().unwrap();
+    let _history = app.history_io.lock().unwrap();
     let problem = app.problem(&text(&data, "problem", 150)?)?;
     let result = text(&data, "result", 20)?;
     let focus = text(&data, "focus", 30)?;
@@ -514,28 +532,8 @@ fn archive_note(dir: &Path, file: &str) -> Result<()> {
 
 #[tauri::command]
 fn delete_note(app: State<App>, file: String) -> Result<()> {
-    let _write = app.note_writes.lock().unwrap();
+    let _history = app.history_io.lock().unwrap();
     archive_note(&app.notes_path(), &file)
-}
-
-#[tauri::command]
-async fn sync_codeforces(app: State<'_, App>) -> Result<usize> {
-    let handle = app.settings.lock().unwrap().cf.clone();
-    if handle.is_empty() { return fail("請先儲存 Codeforces handle。"); }
-    let response = external(app.http.get("https://codeforces.com/api/user.status")
-        .query(&[("handle",handle.as_str()),("from","1"),("count","500")])).await?;
-    let submissions = response["result"].as_array().filter(|_| response["status"] == "OK")
-        .ok_or("Codeforces 無法讀取這個帳號。")?;
-    let accepted: HashSet<_> = submissions.iter().filter(|s| s["verdict"] == "OK")
-        .filter_map(|s| Some(format!("cf:{}/{}", s["problem"]["contestId"].as_u64()?, s["problem"]["index"].as_str()?))).collect();
-    let mut settings = app.settings.lock().unwrap();
-    if settings.cf != handle { return fail("帳號已更換，請重新同步。"); }
-    let mut next = settings.clone();
-    let count = accepted.len();
-    next.cf_solved = accepted;
-    app.persist(&next)?;
-    *settings = next;
-    Ok(count)
 }
 
 #[tauri::command]
@@ -559,11 +557,15 @@ fn main() {
                 Some(path) if path.is_absolute() => path,
                 _ => window.path().app_local_data_dir()?,
             };
-            let settings = match fs::read(dir.join(".quantum-settings.json")) {
+            let settings_path = dir.join(".quantum-settings.json");
+            let mut settings: Settings = match fs::read(&settings_path) {
                 Ok(data) => serde_json::from_slice(&data)?,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
                 Err(error) => return Err(error.into()),
             };
+            if settings.legacy_history.migrate(&settings.cf, &mut settings.solved_problems) {
+                write_atomic(&settings_path, &serde_json::to_string_pretty(&settings)?)?;
+            }
             let mut catalog: Catalog = serde_json::from_str(include_str!("../catalog.json"))?;
             catalog.topics = serde_json::from_str(include_str!("../topics.json"))?;
             let remote = judges::load_cache(&dir, &catalog.topics);
@@ -573,18 +575,19 @@ fn main() {
                 Err(error) => return Err(error.into()),
             };
             window.manage(App {
-                dir, settings: Mutex::new(settings),
+                dir, settings: Mutex::new(settings), history_io: Mutex::new(()),
                 chatgpt: tokio::sync::Mutex::new(None),
                 chatgpt_restore_attempted: Mutex::new(false),
                 remote: Mutex::new(remote),
                 added: Mutex::new(added),
-                note_writes: Mutex::new(()),
                 catalog,
                 http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(40)).build()?,
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, sync_codeforces, open_problem, open_notes,
+        .invoke_handler(tauri::generate_handler![app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, open_problem, open_notes,
+            history::export_backup, history::preview_backup, history::import_backup, history::import_platform, history::import_leetcode_list,
+            history::import_leetcode_snapshot,
             judges::open_judge, judges::refresh_codeforces_catalog, practice::cpp_check, practice::import_samples,
             chatgpt::chatgpt_sign_in, chatgpt::chatgpt_sign_out, chatgpt::chatgpt_model])
         .run(tauri::generate_context!())
