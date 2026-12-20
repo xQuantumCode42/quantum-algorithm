@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chatgpt;
+mod problem_link;
 mod judges;
 mod practice;
 mod history;
