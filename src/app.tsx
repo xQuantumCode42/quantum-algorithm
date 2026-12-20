@@ -93,6 +93,10 @@ function App() {
   const [cf, setCf] = useState("");
   const [notesPath, setNotesPath] = useState("");
   const [find, setFind] = useState("");
+  const [problemQuery, setProblemQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<Problem[]>();
+  const [linkedTitle, setLinkedTitle] = useState("");
+  const [linkedTopic, setLinkedTopic] = useState("array");
   const [leetcodeList, setLeetcodeList] = useState("");
   const [leetcodeSnapshotText, setLeetcodeSnapshotText] = useState("");
   const [showLeetcodeImport, setShowLeetcodeImport] = useState(false);
@@ -132,6 +136,15 @@ function App() {
   }, []);
 
   async function refresh() { setData(await command<AppState>("app_state")); }
+  async function startProblemNote(next: Problem) {
+    setSelection(empty);
+    await choose(next, language, next.topic);
+    setShowNote(true);
+    setProblemQuery("");
+    setSearchResults(undefined);
+    setLinkedTitle("");
+  }
+
   async function signIn(newAccount: boolean) {
     await command("chatgpt_sign_in", { newAccount });
     await refresh();
@@ -277,6 +290,47 @@ function App() {
   if (data && page === "practice") content = <>
     <header className="heading"><div><h1>下一題，練哪裡？</h1><p>從上次卡住的地方出發，用一道題驗證自己的理解。</p></div>
       <span className="badge">{data.ai.connected ? "ChatGPT 已連結" : "本機模式"}</span></header>
+    <section className="panel problem-search">
+      <form className="problem-search-fields" onSubmit={e => {
+        e.preventDefault();
+        void run("正在搜尋題目…", async () => {
+          setSearchResults(await command<Problem[]>("search_problems", { query: problemQuery }));
+        });
+      }}>
+        <label className="field">搜尋題目<input type="search" value={problemQuery} maxLength={500}
+          placeholder="題目名稱、網址或 Codeforces 題號（如 474B）" disabled={!!busy}
+          onChange={e => { setProblemQuery(e.target.value); setSearchResults(undefined); }}/></label>
+        <button disabled={!!busy || !problemQuery.trim()}>搜尋</button>
+      </form>
+      {searchResults?.map(p => <button key={p.id} type="button" className="candidate" disabled={!!busy}
+        onClick={async () => {
+          if (p.id === problem?.id) setShowNote(true);
+          else if (await confirmSwitch()) await startProblemNote(p).catch(error);
+        }}>
+        <span>{p.title}</span><small>{platform[p.platform]} · 記下這次練習</small>
+      </button>)}
+      {searchResults?.length === 0 && <>
+        <p className="muted">{/^https?:\/\//i.test(problemQuery)
+          ? "題庫沒有這道題。填寫題名和主題即可新增筆記。"
+          : "沒有符合的題目。可以貼上 LeetCode 或 Codeforces 的原題網址。"}</p>
+        {/^https?:\/\//i.test(problemQuery) && <form className="problem-search-fields" onSubmit={async e => {
+          e.preventDefault();
+          if (!await confirmSwitch()) return;
+          void run("正在加入題目…", async () => {
+            const next = await payload<Problem>("add_linked_problem", {
+              link: problemQuery, title: linkedTitle, topic: linkedTopic,
+            });
+            await startProblemNote(next);
+          });
+        }}>
+          <label className="field">題目名稱<input value={linkedTitle} maxLength={200}
+            onChange={e => setLinkedTitle(e.target.value)}/></label>
+          <Select label="主題" options={Object.entries(data.topics).map(([id, tag]) => [id, tag.name])}
+            value={linkedTopic} change={setLinkedTopic}/>
+          <button disabled={!!busy || !linkedTitle.trim()}>加入並寫筆記</button>
+        </form>}
+      </>}
+    </section>
     <form className="filters panel" onSubmit={e => { e.preventDefault(); recommend(); }}>
       <Select label="程式語言" options={data.languages.map(l => [l, l])} value={language} change={setLanguage}/>
       <Select label="主題" options={Object.entries(data.topics).map(([id, tag]) => [id, tag.name + " · " + tag.slug])} value={topic} change={setTopic}/>
