@@ -6,6 +6,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import ReactMarkdown from "react-markdown";
 import "./style.css";
 import { CppEditor, Graph, type GraphFormat, type TestCase } from "./practice";
+import { TemplateLibrary } from "./template-library";
 
 type Page = "practice" | "notes" | "settings";
 type Mode = "hint" | "solution";
@@ -742,6 +743,7 @@ function App() {
           if (id === "notes") await refresh().catch(error);
           setPage(id);
         }}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav>
+      <TemplateLibrary/>
     </aside>
     <main><div className="status" aria-live="polite">{(busy?.location === "page" && busy.label) || (status && <span className={status.error ? "error" : "success"}>{status.text}</span>)}</div>
       {content}</main>
