@@ -21,6 +21,8 @@ npm ci
 .\scripts\package-release.ps1
 ```
 
+GitHub Actions 的 Windows 建置會將 EXE 上傳到該次執行的 Artifacts。發布時，把執行檔附在 GitHub Release。
+
 每次更新 Windows 發布檔時，執行上面的腳本。它會檢查型別、建置前端及 Windows x64 EXE，接著依 Tauri 版本更新 `release/<版本>/` 裡的 EXE、ZIP 和 `SHA256SUMS.txt`。Cargo 的原始 EXE 會保留在 `src-tauri/target/release/quantum-algorithm.exe`，兩個位置都由 Git 忽略。若已有驗證過的建置，可加上 `-PackageOnly` 重新打包。
 
 ## 專案結構

@@ -5,6 +5,9 @@ on:
     branches: [master]
     paths:
       - .github/workflows/build-windows.yml
+      - .gitignore
+      - '**/*.[eE][xX][eE]'
+      - '**/*.[aA][pP][pP]/**'
       - build.mjs
       - package*.json
       - tsconfig.json
@@ -17,6 +20,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Reject tracked executable artifacts
+        shell: pwsh
+        run: |
+          $tracked = git -c core.quotePath=false ls-files -- ':(icase,glob)**/*.exe' ':(icase,glob)**/*.app/**'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect tracked files.' }
+          if ($tracked) {
+            $tracked | Write-Output
+            throw 'Keep executable files and application bundles in build artifacts or releases.'
+          }
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
