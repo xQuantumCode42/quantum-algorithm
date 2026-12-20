@@ -62,6 +62,7 @@ struct App {
     settings: Mutex<Settings>,
     history_io: Mutex<()>,
     chatgpt: tokio::sync::Mutex<Option<chatgpt::Session>>,
+    chatgpt_restore_attempted: Mutex<bool>,
     remote: Mutex<Vec<Problem>>,
     catalog: Catalog,
     http: reqwest::Client,
@@ -430,6 +431,7 @@ fn main() {
             window.manage(App {
                 dir, settings: Mutex::new(settings), history_io: Mutex::new(()),
                 chatgpt: tokio::sync::Mutex::new(None),
+                chatgpt_restore_attempted: Mutex::new(false),
                 remote: Mutex::new(remote),
                 catalog,
                 http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(40)).build()?,

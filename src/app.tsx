@@ -452,7 +452,7 @@ function App() {
           })}>登出</button>}
           <button disabled={!!busy} onClick={() => void run("正在開啟 ChatGPT…", () => openJudge("chatgpt", "usage"))}>管理用量 ↗</button>
         </div>
-        <p className="muted">連線憑證只保留在本次工作階段。AI 功能會把相關題目、對話或筆記送到 OpenAI。</p>
+        <p className="muted">登入續期憑證保存在系統憑證庫，重開時會自動恢復登入。AI 功能會把相關題目、對話或筆記送到 OpenAI。</p>
       </section>
     </div></>;
 
