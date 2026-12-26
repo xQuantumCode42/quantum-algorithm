@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chatgpt;
+mod lsp;
 mod judges;
 mod practice;
 mod translation;
@@ -587,6 +588,12 @@ fn open_notes(window: tauri::AppHandle, app: State<App>) -> Result<()> {
 
 fn main() {
     tauri::Builder::default()
+        .manage(lsp::Servers::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<lsp::Servers>().clear();
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|window| {
@@ -626,6 +633,7 @@ fn main() {
             history::export_backup, history::preview_backup, history::import_backup, history::import_platform, history::import_leetcode_list,
             history::import_leetcode_snapshot,
             judges::open_judge, judges::refresh_codeforces_catalog, practice::check_solution, practice::practice_content, practice::translate_problem, leetcode::sync_leetcode, leetcode::refresh_catalog, leetcode::leetcode_login,
+            lsp::start_language_server, lsp::language_server_send, lsp::stop_language_server,
             toolchains::toolchain_status, toolchains::install_toolchain,
             chatgpt::chatgpt_sign_in, chatgpt::chatgpt_sign_out, chatgpt::chatgpt_model])
         .run(tauri::generate_context!())
