@@ -60,14 +60,28 @@ export function ResizeBar({ axis }: { axis: "width" | "height" }) {
   const key = "practice-" + axis;
   const min = horizontal ? 25 : 180;
   const max = horizontal ? 70 : 1400;
-  const [size, setSize] = useState(() => Number(localStorage.getItem(key)) || (horizontal ? 43 : 410));
+  const [size, setSize] = useState(() => {
+    const saved = Number(localStorage.getItem(key));
+    // Older versions stored the 410px default on every visit.
+    if (!horizontal && saved === 410 && !localStorage.getItem("practice:height-mode")) return undefined;
+    return saved >= min && saved <= max ? saved : undefined;
+  });
   useEffect(() => {
-    document.documentElement.style.setProperty("--" + key, size + (horizontal ? "%" : "px"));
-    localStorage.setItem(key, String(size));
+    if (!horizontal) localStorage.setItem("practice:height-mode", size == null ? "auto" : "manual");
+    if (size == null) {
+      document.documentElement.style.removeProperty("--" + key);
+      localStorage.removeItem(key);
+    } else {
+      document.documentElement.style.setProperty("--" + key, size + (horizontal ? "%" : "px"));
+      localStorage.setItem(key, String(size));
+    }
   }, [key, size, horizontal]);
   const adjust = (value: number) => setSize(Math.min(max, Math.max(min, value)));
   return <div tabIndex={0} role="separator" aria-label={horizontal ? "調整題面寬度" : "調整編輯器高度"}
-    aria-orientation={horizontal ? "vertical" : "horizontal"} aria-valuenow={size} aria-valuemin={min} aria-valuemax={max}
+    aria-orientation={horizontal ? "vertical" : "horizontal"}
+    title="拖曳調整，按兩下自動適應視窗"
+    aria-valuenow={size ?? (horizontal ? 43 : undefined)} aria-valuetext={size == null ? "自動" : undefined}
+    aria-valuemin={min} aria-valuemax={max}
     className={"resize-bar resize-" + axis}
     onPointerDown={e => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); }}
     onPointerMove={e => {
@@ -75,13 +89,14 @@ export function ResizeBar({ axis }: { axis: "width" | "height" }) {
       const box = e.currentTarget.parentElement!.getBoundingClientRect();
       adjust(Math.round(horizontal ? 100 * (e.clientX - box.left) / box.width : e.clientY - box.top));
     }}
-    onDoubleClick={() => adjust(horizontal ? 43 : 410)}
+    onDoubleClick={() => setSize(undefined)}
     onKeyDown={e => {
       const decrease = horizontal ? "ArrowLeft" : "ArrowUp";
       const increase = horizontal ? "ArrowRight" : "ArrowDown";
       if (e.key === increase || e.key === decrease) {
         e.preventDefault();
-        adjust(size + (e.key === increase ? 1 : -1) * (horizontal ? 2 : 25));
+        const current = size ?? (horizontal ? 43 : e.currentTarget.offsetTop - e.currentTarget.parentElement!.offsetTop);
+        adjust(current + (e.key === increase ? 1 : -1) * (horizontal ? 2 : 25));
       }
     }}/>;
 }
