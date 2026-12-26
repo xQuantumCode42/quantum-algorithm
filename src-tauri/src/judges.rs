@@ -8,7 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 #[derive(Deserialize, serde::Serialize)]
 pub struct Topic {
     pub name: String,
-    slug: String,
+    pub(crate) slug: String,
     cf: String,
 }
 
@@ -59,7 +59,7 @@ fn problem(row: &Value, topics: &Topics) -> Option<Problem> {
     let tags: Vec<String> = topics.iter().filter(|(_, t)| !t.cf.is_empty()
         && row["tags"].as_array().is_some_and(|tags| tags.iter().any(|tag| tag == &t.cf)))
         .map(|(id, _)| id.clone()).collect();
-    let topic = tags.first()?.clone();
+    let topic = tags.first().cloned().unwrap_or_else(|| "unclassified".into());
     Some(Problem {
         id: format!("cf:{contest}/{index}"), platform: "cf".into(), title: row["name"].as_str()?.into(),
         topic, level: stars(rating), focus: "implementation".into(), hint: String::new(),
@@ -70,7 +70,9 @@ fn problem(row: &Value, topics: &Topics) -> Option<Problem> {
 
 pub fn load_cache(dir: &Path, topics: &Topics) -> Vec<Problem> {
     let rows = read_cache(dir).unwrap_or_default();
-    rows.iter().filter_map(|r| problem(r, topics)).collect()
+    let mut all: Vec<_> = rows.iter().filter_map(|r| problem(r, topics)).collect();
+    all.extend(crate::leetcode::load(dir));
+    all
 }
 
 pub(crate) fn read_cache(dir: &Path) -> Result<Vec<Value>> {
@@ -100,17 +102,23 @@ fn save_cache(app: &App, rows: &[Value]) -> Result<usize> {
     let serialized = serde_json::to_string(rows).map_err(|e| e.to_string())?;
     write_atomic(&app.dir.join("codeforces-catalog.json"), &serialized)?;
     let count = problems.len();
-    *app.remote.lock().unwrap() = problems;
+    let mut remote = app.remote.lock().unwrap();
+    remote.retain(|p| p.platform != "cf");
+    remote.extend(problems);
     Ok(count)
 }
 
 #[tauri::command]
 pub async fn refresh_codeforces_catalog(app: State<'_, App>) -> Result<usize> {
+    sync_cf(&app).await
+}
+
+pub async fn sync_cf(app: &App) -> Result<usize> {
     let data = external(app.http.get("https://codeforces.com/api/problemset.problems")).await?;
     let rows = data["result"]["problems"].as_array().filter(|_| data["status"] == "OK")
         .ok_or("Codeforces 沒有回傳題庫。")?;
     let _history = app.history_io.lock().unwrap();
-    save_cache(&app, rows)
+    save_cache(app, rows)
 }
 
 #[cfg(test)]
