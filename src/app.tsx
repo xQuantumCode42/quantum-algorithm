@@ -7,7 +7,9 @@ import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { CppEditor, Graph, type GraphFormat, type TestCase } from "./practice";
+import { PracticeEditor } from "./editor";
+import { PracticeTimer, ResizeBar } from "./practice-controls";
+import { Graph, type GraphFormat, type TestCase } from "./practice";
 import { TemplateLibrary } from "./template-library";
 import "./style.css";
 
@@ -30,6 +32,7 @@ type ImportSummary = {
 };
 
 type Workspace = {
+  drafts?: Record<string, string>;
   code: string; statement: string; question: string; exchanges: Exchange[]; mode: Mode;
   cases: TestCase[]; graph: string; graphFormat: GraphFormat; directed: boolean;
 };
@@ -48,7 +51,7 @@ const openJudge = (platform: string, action: string, topic = "") =>
 const empty: Selection = { items: [], reason: "" };
 const backupFilters = [{ name: "JSON 備份", extensions: ["json"] }];
 const preferencesKey = "quantum-recommendation-preferences";
-const defaultPreferences: Preferences = { topic: "binary", platform: "all", language: "Python3", level: 2, aiPick: true };
+const defaultPreferences: Preferences = { topic: "random", platform: "all", language: "Python3", level: 2, aiPick: true };
 
 function savedPreferences(): Preferences {
   try {
@@ -100,7 +103,7 @@ function readView(): Partial<RememberedView> {
 function App() {
   const [data, setData] = useState<AppState>();
   const [page, setPage] = useState<Page>("practice");
-  const [topic, setTopic] = useState("binary");
+  const [topic, setTopic] = useState("random");
   const [language, setLanguage] = useState("Python3");
   const [judge, setJudge] = useState("all");
   const [level, setLevel] = useState("2");
@@ -113,6 +116,12 @@ function App() {
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [question, setQuestion] = useState("");
   const [statement, setStatement] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  function switchLanguage(next: string) {
+    setDrafts(previous => ({ ...previous, [practiceLanguage]: code }));
+    setCode(drafts[next] ?? "");
+    setPracticeLanguage(next);
+  }
   const [code, setCode] = useState("");
   const [observation, setObservation] = useState("");
   const [focus, setFocus] = useState("boundary");
@@ -140,6 +149,9 @@ function App() {
   const [graph, setGraph] = useState("");
   const [graphFormat, setGraphFormat] = useState<GraphFormat>("edges");
   const [directed, setDirected] = useState(false);
+  const [fetchedCases, setFetchedCases] = useState<TestCase[]>([]);
+  const [official, setOfficial] = useState("");
+  const [revealTopic, setRevealTopic] = useState(false);
   const [sampleStatus, setSampleStatus] = useState("");
   const [sampleRetry, setSampleRetry] = useState(0);
   const [saveStatus, setSaveStatus] = useState("");
@@ -149,21 +161,26 @@ function App() {
   const writeQueue = useRef<Promise<unknown>>(Promise.resolve());
   const session = useRef(0);
   const attemptedSample = useRef("");
-  const workspace: Workspace = { code, statement, question, exchanges, mode, cases, graph, graphFormat, directed };
+  const workspace: Workspace = { drafts, code, statement, question, exchanges, mode, cases, graph, graphFormat, directed };
   const noteContent = JSON.stringify({ observation, focus, result, language: practiceLanguage, workspace });
   const hasContent = Boolean(observation.trim() || code.trim() || statement.trim() || question.trim()
-    || exchanges.length || graph.trim() || cases.length);
+    || Object.values(drafts).some(value => value.trim()) || exchanges.length || graph.trim() || cases.length);
 
   useEffect(() => {
-    if (!problem || cases.length || attemptedSample.current === `${problem.id}:${sampleRetry}`) return;
+    if (!problem || (problem.platform !== "cf" && cases.length) || attemptedSample.current === `${problem.id}:${sampleRetry}`) return;
     const current = session.current;
-    attemptedSample.current = `${problem.id}:${sampleRetry}`;
-    setSampleStatus("正在匯入範例…");
-    command<TestCase[]>("import_samples", { id: problem.id }).then(samples => {
-      if (session.current !== current) return;
-      setCases(previous => previous.length ? previous : samples);
-      setSampleStatus(problem.platform === "lc" ? "已匯入範例。LeetCode 的函式題需要自己寫 main() 讀取並轉換輸入。" : "已匯入範例測資。");
-    }, reason => { if (session.current === current) setSampleStatus(String(reason)); });
+    const request = `${problem.id}:${sampleRetry}`;
+    attemptedSample.current = request;
+    const active = () => session.current === current && attemptedSample.current === request;
+    setSampleStatus(problem.platform === "cf" ? "正在讀取 Codeforces 題面和範例…" : "正在匯入範例…");
+    command<{ statement: string; cases: TestCase[] }>("practice_content", { id: problem.id }).then(content => {
+      if (!active()) return;
+      setOfficial(content.statement);
+      setFetchedCases(content.cases);
+      setCases(previous => previous.length ? previous : content.cases);
+      setSampleStatus(problem.platform === "lc" ? "LeetCode 函式題需要自行轉換輸入並呼叫函式。"
+        : content.cases.length ? "已載入題面。已有測資時會保留你的版本。" : "題面沒有範例，可以手動新增測資。");
+    }, reason => { if (active()) setSampleStatus(String(reason)); });
   }, [problem, cases.length, sampleRetry]);
 
   function persistNote() {
@@ -235,6 +252,9 @@ function App() {
     setGraphFormat("edges");
     setDirected(false);
     setSampleStatus("");
+    setOfficial("");
+    setFetchedCases([]);
+    setRevealTopic(false);
     setSaveStatus("");
     setProblem(next);
     setPracticeLanguage(lang);
@@ -242,6 +262,7 @@ function App() {
     setMode("hint");
     setExchanges([]);
     setQuestion("");
+    setDrafts({});
     setCode("");
     setStatement("");
     setObservation("");
@@ -332,11 +353,12 @@ function App() {
     setPracticeTopic(note.topic);
     const saved = note.workspace;
     const restored: Workspace = {
-      code: saved?.code ?? "", statement: saved?.statement ?? "", question: saved?.question ?? "",
+      drafts: saved?.drafts ?? {}, code: saved?.code ?? "", statement: saved?.statement ?? "", question: saved?.question ?? "",
       exchanges: saved?.exchanges ?? [], mode: saved?.mode ?? "hint", cases: saved?.cases ?? [],
       graph: saved?.graph ?? "", graphFormat: saved?.graphFormat ?? "edges", directed: saved?.directed ?? false,
     };
     savedSnapshot.current = JSON.stringify({ observation: note.observation, focus: note.focus, result: note.result, language: note.language, workspace: restored });
+    setDrafts(restored.drafts ?? {});
     setCode(restored.code);
     setStatement(restored.statement);
     setQuestion(restored.question);
@@ -575,10 +597,10 @@ function App() {
     </section>
     <div className="practice-stack">
       <details className="panel shortlist" open={shortlistOpen} onToggle={e => setShortlistOpen(e.currentTarget.open)}>
-        <summary>推薦題目{selection.items.length > 0 && `（${selection.items.length}）`}</summary><p className="reason">{selection.reason}</p>
+        <summary>推薦題目{selection.items.length > 0 && `（${selection.items.length}）`}</summary>{revealTopic && <p className="reason">{selection.reason}</p>}
         {selection.items.map(p => <button key={p.id} type="button" className="candidate" aria-pressed={p.id === problem?.id}
           disabled={!!busy} onClick={async () => { if (p.id !== problem?.id && await confirmSwitch()) await openPracticeProblem(p, practiceLanguage, practiceTopic).catch(error); }}>
-          <span>{p.title}</span><small>{platform[p.platform]} · {p.rating ?? stars(p.level)} · {data.focuses[p.focus]}</small>
+          <span>{p.title}</span><small>{platform[p.platform]} · {p.rating ?? stars(p.level)}{revealTopic && " · " + data.focuses[p.focus]}</small>
         </button>)}
         <div className="row action-row">
           {judge !== "cf" && topic !== "random" && <button type="button" onClick={() => void run("正在開啟題庫…", () => openJudge("lc", "catalog", topic))}>LeetCode 主題題庫 ↗</button>}
@@ -591,26 +613,42 @@ function App() {
       </details>
       {problem && <section className="panel workspace">
         <div className="row title-row"><div><h2>{problem.title}</h2>
-          <p className="muted">{practiceLanguage} · {data.topics[practiceTopic].name} · {data.focuses[problem.focus]}</p></div>
+          <p className="muted">{practiceLanguage} · <button type="button" className="text-button" aria-expanded={revealTopic} onClick={() => setRevealTopic(value => !value)}>
+            {revealTopic ? "隱藏主題" : "顯示主題"}</button>
+            {revealTopic && <span> {data.topics[practiceTopic === "random" ? problem.topic : practiceTopic]?.name ?? problem.topic} · {data.focuses[problem.focus]}</span>}</p></div>
           <button className="text-button" onClick={() => void run("正在開啟原題…", () => command("open_problem", { id: problem.id }))}>開啟原題 ↗</button></div>
+        <PracticeTimer key={problem.id} id={problem.id}/>
         <div className="row mode-row"><div className="segment" aria-label="教練模式">
           <button aria-pressed={mode === "hint"} disabled={!!busy} onClick={() => setMode("hint")}>思路模式</button>
           <button aria-pressed={mode === "solution"} disabled={!!busy || !data.ai.connected} onClick={() => setMode("solution")}>解答模式</button>
         </div><small>{mode === "hint" ? (data.ai.connected ? "一次給一個方向" : "目前使用內建提示") : "完整程式碼與測例"}</small></div>
-        <details className="section"><summary>補充題意或貼上程式碼</summary>
+        <details className="section"><summary>補充題意與 AI 程式碼審閱</summary>
           <label className="field">題意、限制或函式簽名<textarea rows={3} value={statement} maxLength={10000} onChange={e => setStatement(e.target.value)}/></label>
 
           <button disabled={!!busy || !data.ai.connected || !code.trim()} onClick={() => coach("review")}>審閱程式碼</button>
         </details>
         <section className="section practice-tools">
           <small role="status">{saveStatus}</small>
-          {practiceLanguage === "C++"
-            ? <CppEditor key={problem.id} code={code} change={setCode} cases={cases}/>
-            : <><label className="field">程式碼<textarea rows={6} value={code} maxLength={18000} spellCheck={false}
-                onChange={e => setCode(e.target.value)}/></label>
-              <button type="button" onClick={() => setPracticeLanguage("C++")}>切換到 C++ 編輯器</button></>}
+          <div className={problem.platform === "cf" ? "judge-layout" : ""}>
+            {problem.platform === "cf" && <>
+              <article className="official-problem">
+                <div className="row title-row"><h3>Codeforces 題目敘述</h3>
+                  <button onClick={() => setSampleRetry(n => n + 1)}>重新載入</button>
+                </div>
+                <small role="status">{sampleStatus}</small>
+                {official && <Markdown text={official}/>}
+              </article>
+              <ResizeBar axis="width"/>
+            </>}
+            <PracticeEditor key={problem.id} code={code} change={setCode} cases={cases} language={practiceLanguage}
+              languages={data.languages} changeLanguage={switchLanguage}/>
+          </div>
           <details><summary>範例與手動測資（{cases.length}）</summary>
-            <p role="status">{sampleStatus}</p>
+            {problem.platform !== "cf" && <p role="status">{sampleStatus}</p>}
+            {cases.length > 0 && fetchedCases.length > 0 && JSON.stringify(cases) !== JSON.stringify(fetchedCases) &&
+              <button type="button" onClick={() => {
+                if (confirm("以原題範例取代目前的測資？")) setCases(fetchedCases);
+              }}>還原題目範例</button>}
             {cases.length === 0 && <button type="button" onClick={() => setSampleRetry(n => n + 1)}>重新匯入範例</button>}
             {cases.map((test, i) => <div className="section" key={i}>
               <label className="field">測資 {i + 1} 輸入<textarea rows={3} value={test.input} maxLength={16000}
