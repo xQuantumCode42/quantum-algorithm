@@ -1,3 +1,4 @@
+import { Statement, type Details } from "./statement";
 import { Toolchains } from "./toolchains";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -21,10 +22,10 @@ type Note = { problem: string; topic: string; language: string; date: string; re
 type AppState = {
   problems: Problem[]; topics: Record<string, { name: string; slug: string; cf: string }>; focuses: Record<string, string>;
   results: [string, string][]; languages: string[]; notes: [string, Note][]; path: string;
-  lc: string; cf: string; synced: number; lc_synced: number; cf_catalog: number;
+  lc: string; cf: string; synced: number; lc_synced: number; cf_catalog: number; lc_catalog: number; suggested?: Record<string, number>;
   ai: { connected: boolean; registered: boolean; email: string; selected: string; models: { slug: string; name: string }[] };
 };
-type Selection = { items: Problem[]; reason: string; topic?: string; source?: string };
+type Selection = { eligible?: number; target?: number; items: Problem[]; reason: string; topic?: string; source?: string };
 type Exchange = { question: string; reply: string; source: string };
 type Preferences = { topic: string; platform: string; language: string; level: number; rating?: number; aiPick: boolean };
 type ImportSummary = {
@@ -108,6 +109,11 @@ function App() {
   const [language, setLanguage] = useState("Python3");
   const [judge, setJudge] = useState("all");
   const [level, setLevel] = useState("2");
+  const [catalogStatus, setCatalogStatus] = useState("");
+  const [adaptive, setAdaptive] = useState(() => {
+    const saved = localStorage.getItem("practice:auto");
+    return saved ? saved === "on" : !readView().rating || !!(readView().judge === "cf" && savedPreferences().rating == null);
+  });
   const [rating, setRating] = useState("800");
   const [practiceTopic, setPracticeTopic] = useState("binary");
   const [selection, setSelection] = useState(empty);
@@ -151,7 +157,7 @@ function App() {
   const [graphFormat, setGraphFormat] = useState<GraphFormat>("edges");
   const [directed, setDirected] = useState(false);
   const [fetchedCases, setFetchedCases] = useState<TestCase[]>([]);
-  const [official, setOfficial] = useState("");
+  const [official, setOfficial] = useState<Details>();
   const [revealTopic, setRevealTopic] = useState(false);
   const [sampleStatus, setSampleStatus] = useState("");
   const [sampleRetry, setSampleRetry] = useState(0);
@@ -168,19 +174,18 @@ function App() {
     || Object.values(drafts).some(value => value.trim()) || exchanges.length || graph.trim() || cases.length);
 
   useEffect(() => {
-    if (!problem || (problem.platform !== "cf" && cases.length) || attemptedSample.current === `${problem.id}:${sampleRetry}`) return;
+    if (!problem || attemptedSample.current  === `${problem.id}:${sampleRetry}`) return;
     const current = session.current;
     const request = `${problem.id}:${sampleRetry}`;
     attemptedSample.current = request;
     const active = () => session.current === current && attemptedSample.current === request;
-    setSampleStatus(problem.platform === "cf" ? "正在讀取 Codeforces 題面和範例…" : "正在匯入範例…");
-    command<{ statement: string; cases: TestCase[] }>("practice_content", { id: problem.id }).then(content => {
+    setSampleStatus("正在讀取題面與範例…");
+    command<Details>("practice_content", { id: problem.id }).then(content => {
       if (!active()) return;
-      setOfficial(content.statement);
+      setOfficial(content);
       setFetchedCases(content.cases);
       setCases(previous => previous.length ? previous : content.cases);
-      setSampleStatus(problem.platform === "lc" ? "LeetCode 函式題需要自行轉換輸入並呼叫函式。"
-        : content.cases.length ? "已載入題面。已有測資時會保留你的版本。" : "題面沒有範例，可以手動新增測資。");
+      setSampleStatus(content.cases.length ? "已取得 " + content.cases.length + " 組範例，保留已編輯的測資。" : "沒有可讀取的範例，可手動新增測資。");
     }, reason => { if (active()) setSampleStatus(String(reason)); });
   }, [problem, cases.length, sampleRetry]);
 
@@ -253,7 +258,7 @@ function App() {
     setGraphFormat("edges");
     setDirected(false);
     setSampleStatus("");
-    setOfficial("");
+    setOfficial(undefined);
     setFetchedCases([]);
     setRevealTopic(false);
     setSaveStatus("");
@@ -274,7 +279,7 @@ function App() {
 
   useEffect(() => {
     async function init() {
-      const state = await command<AppState>("app_state");
+      let state = await command<AppState>("app_state");
       setLc(state.lc);
       setCf(state.cf);
       setNotesPath(state.path);
@@ -306,9 +311,18 @@ function App() {
           ? view.practiceLanguage : restoredLanguage, view.practiceTopic ?? restoredTopic, state.notes, view.file);
         setShowNote(view.showNote === true);
       } else if (!Object.prototype.hasOwnProperty.call(view, "problem")) {
+        const failures = await command<string[]>("refresh_catalog", {platform: restoredJudge}).catch(e=>[String(e)]);
+        if (failures.length) {
+          setCatalogStatus(failures.join(" · "));
+          setData(state);
+          return;
+        }
+        state = await command<AppState>("app_state");
+        setCatalogStatus("已更新題庫 · " + new Date().toLocaleTimeString());
         const picks = await payload<Selection>("recommend", { topic: restoredTopic, platform: restoredJudge,
-          language: restoredLanguage, level: Number(restoredJudge === "cf" ? restoredRating : restoredLevel) });
+          language: restoredLanguage, auto: adaptive, level: Number(restoredJudge === "cf" ? restoredRating : restoredJudge === "lc" ? 2 + 3 * Math.floor((Number(restoredLevel)-1)/3) : restoredLevel) });
         setSelection(picks);
+        setShortlistOpen(true);
         activateProblem(picks.items[0], restoredLanguage, picks.topic ?? restoredTopic, state.notes);
       }
       setData(state);
@@ -403,17 +417,55 @@ function App() {
   async function changeJudge(next: string) {
     if (!await confirmSwitch()) return;
     setJudge(next);
+    setSearchResults(undefined);
+    setCatalogStatus("");
     setSelection(empty);
     choose(undefined, language, topic);
   }
+  async function updateCatalog(scope: string) {
+    setCatalogStatus("正在向平台核對最新題庫…");
+    const failures = await command<string[]>("refresh_catalog", { platform: scope }).catch(reason => {
+      setCatalogStatus("題庫更新失敗，請重試。");
+      throw reason;
+    });
+    if (failures.length) {
+      setCatalogStatus(failures.join(" · "));
+      if (!window.confirm(failures.join("\n") + "\n這次要使用上次的快取與內建題目嗎？")) {
+        throw Error(failures.join(" · "));
+      }
+      setCatalogStatus(failures.join(" · ") + " · 這次已同意使用快取");
+    } else {
+      setCatalogStatus(platformLabel(scope) + " 題庫已更新 · " + new Date().toLocaleTimeString());
+    }
+    await refresh();
+  }
+
+  function chooseManual() {
+    setAdaptive(false);
+    localStorage.setItem("practice:auto", "off");
+    setSelection(empty);
+  }
+
+  function platformLabel(scope: string) {
+    return scope === "cf" ? "Codeforces" : scope === "lc" ? "LeetCode" : "LeetCode 和 Codeforces";
+  }
+
   async function recommend() {
     if (!await confirmSwitch()) return;
     void run("正在選題…", async () => {
+      setSelection(empty);
+      await updateCatalog(judge);
       const picks = await payload<Selection>("recommend", {
-        topic, platform: judge, language, level: Number(judge === "cf" ? rating : level), ai: !!data?.ai.connected && aiPick,
+        auto: adaptive, topic, platform: judge, language, level: Number(judge === "cf" ? rating : judge === "lc" ? 2 + 3 * Math.floor((Number(level)-1)/3) : level), ai: !!data?.ai.connected && aiPick,
       });
       localStorage.setItem(preferencesKey, JSON.stringify({ topic, platform: judge, language, level: Number(level), rating: Number(rating), aiPick }));
       setSelection(picks);
+      setShortlistOpen(true);
+      if (!picks.items.length) {
+        error(picks.reason);
+        setSearchResults(undefined);
+        return;
+      }
       await openPracticeProblem(picks.items[0], language, picks.topic ?? topic);
     });
   }
@@ -464,6 +516,14 @@ function App() {
     return false;
   }
 
+  function syncLeetcode() {
+    if (!requirePlatformAccount("lc")) return;
+    void run("正在同步 LeetCode 完整題單，首次使用請在 LeetCode 登入…", async () => {
+      const count = await command<number>("sync_leetcode", { handle: lc.trim() });
+      await showPlatformImportResult("lc", count);
+    });
+  }
+
   function openLeetcodeImport() {
     if (!requirePlatformAccount("lc")) return;
     setStatus(undefined);
@@ -471,7 +531,24 @@ function App() {
   }
 
   async function showPlatformImportResult(judge: keyof typeof platform, count: number) {
+    const failures = await command<string[]>("refresh_catalog", { platform: judge }).catch(e => [String(e)]);
     await refresh();
+    setAdaptive(true);
+    localStorage.setItem("practice:auto", "on");
+    setJudge(judge);
+    setTopic("random");
+    setPage("practice");
+    setSelection(empty);
+    setCatalogStatus(failures.length ? failures.join(" · ") : platformLabel(judge) + " 題庫已更新");
+    if (failures.length) { error("已儲存完成紀錄。更新分級題庫失敗：" + failures.join(" · ")); return; }
+    const suggested = await payload<Selection>("recommend", {
+      topic: "random", platform: judge, language, auto: true, level: judge === "cf" ? 800 : 2, ai: false,
+    });
+    setSelection(suggested);
+    setShortlistOpen(true);
+    if (suggested.items.length && await confirmSwitch()) {
+      await openPracticeProblem(suggested.items[0], language, suggested.topic ?? "random");
+    }
     notify(count ? `已新增 ${count} 道 ${platform[judge]} 已完成題目，後續推薦會自動排除。`
       : `這次沒有新增 ${platform[judge]} 已完成題目。`);
   }
@@ -545,21 +622,39 @@ function App() {
   if (data && page === "practice") content = <>
     <header className="heading"><div><h1>下一題，練哪裡？</h1><p>從上次卡住的地方出發，用一道題驗證自己的理解。</p></div>
       <span className="badge">{data.ai.connected ? "ChatGPT 已連結" : "本機模式"}</span></header>
+    <div className="row adaptive-controls">
+      <label className="check"><input type="checkbox" checked={adaptive} onChange={e => {
+        setAdaptive(e.target.checked);
+        localStorage.setItem("practice:auto", e.target.checked ? "on" : "off");
+        setSelection(empty);
+      }}/> 自動調整難度</label>
+      <strong>{judge === "cf" ? "Codeforces" : judge === "lc" ? "LeetCode" : "跨平台"} 建議 {judge === "cf" ?
+        (data.suggested?.cf ?? 800) + " 分" : stars(data.suggested?.[judge] ?? 2)}</strong>
+      <small className="muted">已同步 LeetCode {data.lc_synced} 題 · Codeforces {data.synced} 題</small>
+      <small>{judge === "cf" ? data.cf_catalog : judge === "lc" ? data.lc_catalog : data.cf_catalog + data.lc_catalog} 道快取題目</small>
+    </div>
     <form className="filters panel" onSubmit={e => { e.preventDefault(); recommend(); }}>
       <Select label="程式語言" options={data.languages.map(l => [l, l])} value={language} change={setLanguage}/>
-      <Select label="主題" options={[["random", "隨機主題"], ...Object.entries(data.topics).map(([id, tag]): [string, string] => [id, tag.name + " · " + tag.slug])]} value={topic} change={setTopic}/>
+      <Select label="主題" options={[["random", "隨機主題"], ...Object.entries(data.topics).map(([id, tag]): [string, string] => [id, tag.name + " · " + tag.slug])]} value={topic} change={value=>{ setTopic(value); setSelection(empty); }}/>
       <Select label="平台" options={[["all", "全部平台"], ...Object.entries(platform)]} value={judge} change={changeJudge} disabled={!!busy}/>
       {judge === "cf"
-        ? <Select label="Codeforces 難度" options={codeforcesDifficulties} value={rating} change={setRating}/>
-        : <Select label="起始難度" options={Array.from({ length: 9 }, (_, i) => [String(i + 1), stars(i + 1)])} value={level} change={setLevel}/>}
+        ? <Select label="Codeforces 難度" options={codeforcesDifficulties} value={adaptive ? String(data.suggested?.cf ?? 800) : rating} change={value => { setRating(value); chooseManual(); }}/>
+        : <Select label="指定難度" options={(judge === "lc" ? [2,5,8] : Array.from({length:9},(_,i)=>i+1)).map(n => [String(n), stars(n)])}
+            value={adaptive ? String(data.suggested?.[judge] ?? 2) : judge === "lc" ? String(2 + 3*Math.floor((Number(level)-1)/3)) : level} change={value => { setLevel(value); chooseManual(); }}/>}
       <button className="primary" disabled={!!busy}>推薦下一題</button>
+      <small className="muted">{adaptive ? "依完成紀錄與近期筆記調整" : "嚴格符合指定難度"}</small>
       {data.ai.connected && <label className="check"><input type="checkbox" checked={aiPick} onChange={e => setAiPick(e.target.checked)}/> 讓 AI 參考近期筆記選題</label>}
     </form>
+    {catalogStatus && <small role="status" className="catalog-status">{catalogStatus}</small>}
     <section className="panel problem-search">
       <form className="problem-search-fields" onSubmit={e => {
         e.preventDefault();
         void run("正在搜尋題目…", async () => {
-          setSearchResults(await command<Problem[]>("search_problems", { query: problemQuery }));
+          setSearchResults(undefined);
+          const scope = /leetcode\.(?:com|cn)\//i.test(problemQuery) ? "lc" :
+            /codeforces\.com\/|^(?:cf:?)?\d+\/?[a-z]\d*$/i.test(problemQuery.trim()) ? "cf" : judge;
+          await updateCatalog(scope);
+          setSearchResults(await command<Problem[]>("search_problems", { query: problemQuery, platform: scope }));
         });
       }}>
         <label className="field">搜尋題目<input type="search" value={problemQuery} maxLength={500}
@@ -597,6 +692,7 @@ function App() {
       </>}
     </section>
     <div className="practice-stack">
+      {selection.eligible != null && <small role="status">{judge === "cf" ? selection.target + " 分" : stars(selection.target ?? 2)} · 符合條件且尚未完成 {selection.eligible} 題</small>}
       <details className="panel shortlist" open={shortlistOpen} onToggle={e => setShortlistOpen(e.currentTarget.open)}>
         <summary>推薦題目{selection.items.length > 0 && `（${selection.items.length}）`}</summary>{revealTopic && <p className="reason">{selection.reason}</p>}
         {selection.items.map(p => <button key={p.id} type="button" className="candidate" aria-pressed={p.id === problem?.id}
@@ -614,7 +710,7 @@ function App() {
       </details>
       {problem && <section className="panel workspace">
         <div className="row title-row"><div><h2>{problem.title}</h2>
-          <p className="muted">{practiceLanguage} · <button type="button" className="text-button" aria-expanded={revealTopic} onClick={() => setRevealTopic(value => !value)}>
+          <p className="muted">{platform[problem.platform]} · {problem.rating ?? stars(problem.level)} · {practiceLanguage} · <button type="button" className="text-button" aria-expanded={revealTopic} onClick={() => setRevealTopic(value => !value)}>
             {revealTopic ? "隱藏主題" : "顯示主題"}</button>
             {revealTopic && <span> {data.topics[practiceTopic === "random" ? problem.topic : practiceTopic]?.name ?? problem.topic} · {data.focuses[problem.focus]}</span>}</p></div>
           <button className="text-button" onClick={() => void run("正在開啟原題…", () => command("open_problem", { id: problem.id }))}>開啟原題 ↗</button></div>
@@ -630,22 +726,22 @@ function App() {
         </details>
         <section className="section practice-tools">
           <small role="status">{saveStatus}</small>
-          <div className={problem.platform === "cf" ? "judge-layout" : ""}>
-            {problem.platform === "cf" && <>
+          <div className="judge-layout">
+            <>
               <article className="official-problem">
-                <div className="row title-row"><h3>Codeforces 題目敘述</h3>
+                <div className="row title-row"><h3>{platform[problem.platform]} 題面</h3>
                   <button onClick={() => setSampleRetry(n => n + 1)}>重新載入</button>
                 </div>
                 <small role="status">{sampleStatus}</small>
-                {official && <Markdown text={official}/>}
+                {official && <Statement key={problem.id + sampleRetry} content={official} connected={data.ai.connected} renderMarkdown={value => <Markdown text={value}/>}/>}
               </article>
               <ResizeBar axis="width"/>
-            </>}
+            </>
             <PracticeEditor key={problem.id} code={code} change={setCode} cases={cases} language={practiceLanguage}
-              languages={data.languages} changeLanguage={switchLanguage}/>
+              languages={data.languages} changeLanguage={switchLanguage} leetcode={problem.platform === "lc" ? official : undefined}/>
           </div>
           <details><summary>範例與手動測資（{cases.length}）</summary>
-            {problem.platform !== "cf" && <p role="status">{sampleStatus}</p>}
+
             {cases.length > 0 && fetchedCases.length > 0 && JSON.stringify(cases) !== JSON.stringify(fetchedCases) &&
               <button type="button" onClick={() => {
                 if (confirm("以原題範例取代目前的測資？")) setCases(fetchedCases);
@@ -734,7 +830,7 @@ function App() {
       <div className="row" role="group" aria-label="歷史紀錄操作">
         <button type="button" disabled={!!busy} onClick={importBackup}>匯入 JSON 備份</button>
         <button type="button" disabled={!!busy} onClick={exportBackup}>匯出個人歷史題庫</button>
-        <button type="button" disabled={!!busy} aria-haspopup="dialog" onClick={openLeetcodeImport}>{importListLabel("lc")}</button>
+        <button type="button" disabled={!!busy} onClick={syncLeetcode}>{importListLabel("lc")}</button>
         <button type="button" disabled={!!busy} onClick={() => importPlatform("cf")}>{importListLabel("cf")}</button>
         <button type="button" disabled={!!busy} onClick={() => void run("正在開啟資料夾…", () => command("open_notes"))}>開啟資料夾 ↗</button>
       </div>
@@ -775,11 +871,12 @@ function App() {
         <h2>刷題平台與筆記</h2>
         <label className="field">LeetCode 使用者名稱<input value={lc} onChange={e => setLc(e.target.value)} maxLength={50}/></label>
         <div className="row action-row">
-          <button type="button" onClick={() => void run("正在開啟 LeetCode…", () => openJudge("lc", "account"))}>登入 LeetCode ↗</button>
+          <button type="button" onClick={() => void run("正在開啟 LeetCode…", () => command("leetcode_login"))}>登入 LeetCode ↗</button>
           <button type="button" disabled={!data.lc} onClick={() => void run("正在開啟個人頁…", () => openJudge("lc", "profile"))}>開啟已儲存的個人頁 ↗</button>
-          <button type="button" disabled={!!busy} aria-haspopup="dialog" onClick={openLeetcodeImport}>{importListLabel("lc")}</button>
+          <button type="button" disabled={!!busy} onClick={syncLeetcode}>{importListLabel("lc")}</button>
         </div>
-        <p className="muted">已記錄 {data.lc_synced} 道已完成題。可匯入完整題單，或同步最近 20 筆公開通過紀錄。</p>
+        <p className="muted">已記錄 {data.lc_synced} 道完成題。首次完整同步請在 App 登入 LeetCode。之後按一下即可同步。</p>
+        <button className="text-button" type="button" onClick={openLeetcodeImport}>從檔案或文字匯入</button>
         <label className="field">Codeforces handle<input value={cf} onChange={e => setCf(e.target.value)} maxLength={50}/></label>
         <div className="row action-row">
           <button type="button" onClick={() => void run("正在開啟 Codeforces…", () => openJudge("cf", "account"))}>登入 Codeforces ↗</button>
@@ -837,13 +934,12 @@ function App() {
       </div>
       <p>帳號 <strong>{data?.lc}</strong> · 已記錄 {data?.lc_synced} 道已完成題</p>
       <div className="status" aria-live="polite">{feedback}</div>
-      <p className="muted">登入 LeetCode 後開啟題目資料。可用 Ctrl+S 儲存成 HTML 或 JSON，也可直接貼上頁面顯示的 JSON。</p>
+      <p className="muted">已有備份時，可從檔案或文字匯入。</p>
       <div className="row action-row">
-        <button type="button" disabled={!!busy} onClick={() => void run("正在開啟 LeetCode 題目資料…", () => openJudge("lc", "problem-data"))}>開啟 LeetCode 題目資料 ↗</button>
         <button type="button" disabled={!!busy} onClick={() => importLeetcodeSnapshot()}>選取題單檔案</button>
         <button type="button" disabled={!!busy} onClick={() => importPlatform("lc")}>同步近期公開題單</button>
       </div>
-      <p className="muted">公開同步只會讀取最近 20 筆通過紀錄。要匯入全部已完成題，請選取檔案或貼上完整 JSON。</p>
+
       <details className="section">
         <summary>貼上題單 JSON</summary>
         <form onSubmit={event => { event.preventDefault(); importLeetcodeSnapshot(leetcodeSnapshotText); }}>
