@@ -3,6 +3,7 @@ import { Toolchains } from "./toolchains";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import ReactMarkdown from "react-markdown";
@@ -102,6 +103,49 @@ function readView(): Partial<RememberedView> {
   catch { return {}; }
 }
 
+const zoomKey = "practice:ui-zoom";
+const zoomSteps = [80, 90, 100, 110, 125, 140, 150];
+
+function InterfaceZoom() {
+  const [zoom, setZoom] = useState(() => {
+    const saved = Number(localStorage.getItem(zoomKey));
+    return zoomSteps.includes(saved) ? saved : 100;
+  });
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    getCurrentWebview().setZoom(zoom / 100).then(() => {
+      if (!active) return;
+      setFailed(false);
+      localStorage.setItem(zoomKey, String(zoom));
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [zoom]);
+
+  function step(delta: number) {
+    setZoom(value => zoomSteps[zoomSteps.indexOf(value) + delta] ?? value);
+  }
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      if (event.key === "+" || event.key === "=") step(1);
+      else if (event.key === "-") step(-1);
+      else if (event.key === "0") setZoom(100);
+      else return;
+      event.preventDefault();
+    }
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, []);
+
+  return <div className="ui-zoom" role="group" aria-label="介面縮放">
+    <button type="button" title="縮小介面 (Ctrl+−)" aria-label="縮小介面" disabled={zoom === zoomSteps[0]} onClick={() => step(-1)}>−</button>
+    <button type="button" title="還原介面大小 (Ctrl+0)" aria-label="還原介面大小" onClick={() => setZoom(100)}>{zoom}%</button>
+    <button type="button" title="放大介面 (Ctrl++)" aria-label="放大介面" disabled={zoom === zoomSteps[zoomSteps.length-1]} onClick={() => step(1)}>+</button>
+    {failed && <small role="alert">無法調整介面大小</small>}
+  </div>;
+}
+
 function App() {
   const [data, setData] = useState<AppState>();
   const [page, setPage] = useState<Page>("practice");
@@ -134,6 +178,7 @@ function App() {
   const [focus, setFocus] = useState("boundary");
   const [result, setResult] = useState("stuck");
   const [showNote, setShowNote] = useState(false);
+  const [hidePicker, setHidePicker] = useState(false);
   const [shortlistOpen, setShortlistOpen] = useState(false);
   const [viewNote, setViewNote] = useState("");
   const [aiPick, setAiPick] = useState(defaultPreferences.aiPick);
@@ -619,106 +664,118 @@ function App() {
 
   const pages: [Page, string, string][] = [["practice", "↗", "練習工作區"], ["notes", "≡", "練習筆記"], ["settings", "⚙", "設定"]];
   let content: ReactNode = <p className="muted">{status ? "無法載入工作區。" : "正在開啟工作區…"}</p>;
-  if (data && page === "practice") content = <>
-    <header className="heading"><div><h1>下一題，練哪裡？</h1><p>從上次卡住的地方出發，用一道題驗證自己的理解。</p></div>
-      <span className="badge">{data.ai.connected ? "ChatGPT 已連結" : "本機模式"}</span></header>
-    <div className="row adaptive-controls">
-      <label className="check"><input type="checkbox" checked={adaptive} onChange={e => {
-        setAdaptive(e.target.checked);
-        localStorage.setItem("practice:auto", e.target.checked ? "on" : "off");
-        setSelection(empty);
-      }}/> 自動調整難度</label>
-      <strong>{judge === "cf" ? "Codeforces" : judge === "lc" ? "LeetCode" : "跨平台"} 建議 {judge === "cf" ?
-        (data.suggested?.cf ?? 800) + " 分" : stars(data.suggested?.[judge] ?? 2)}</strong>
-      <small className="muted">已同步 LeetCode {data.lc_synced} 題 · Codeforces {data.synced} 題</small>
-      <small>{judge === "cf" ? data.cf_catalog : judge === "lc" ? data.lc_catalog : data.cf_catalog + data.lc_catalog} 道快取題目</small>
-    </div>
-    <form className="filters panel" onSubmit={e => { e.preventDefault(); recommend(); }}>
-      <Select label="程式語言" options={data.languages.map(l => [l, l])} value={language} change={setLanguage}/>
-      <Select label="主題" options={[["random", "隨機主題"], ...Object.entries(data.topics).map(([id, tag]): [string, string] => [id, tag.name + " · " + tag.slug])]} value={topic} change={value=>{ setTopic(value); setSelection(empty); }}/>
-      <Select label="平台" options={[["all", "全部平台"], ...Object.entries(platform)]} value={judge} change={changeJudge} disabled={!!busy}/>
-      {judge === "cf"
-        ? <Select label="Codeforces 難度" options={codeforcesDifficulties} value={adaptive ? String(data.suggested?.cf ?? 800) : rating} change={value => { setRating(value); chooseManual(); }}/>
-        : <Select label="指定難度" options={(judge === "lc" ? [2,5,8] : Array.from({length:9},(_,i)=>i+1)).map(n => [String(n), stars(n)])}
-            value={adaptive ? String(data.suggested?.[judge] ?? 2) : judge === "lc" ? String(2 + 3*Math.floor((Number(level)-1)/3)) : level} change={value => { setLevel(value); chooseManual(); }}/>}
-      <button className="primary" disabled={!!busy}>推薦下一題</button>
-      <small className="muted">{adaptive ? "依完成紀錄與近期筆記調整" : "嚴格符合指定難度"}</small>
-      {data.ai.connected && <label className="check"><input type="checkbox" checked={aiPick} onChange={e => setAiPick(e.target.checked)}/> 讓 AI 參考近期筆記選題</label>}
-    </form>
-    {catalogStatus && <small role="status" className="catalog-status">{catalogStatus}</small>}
-    <section className="panel problem-search">
-      <form className="problem-search-fields" onSubmit={e => {
-        e.preventDefault();
-        void run("正在搜尋題目…", async () => {
-          setSearchResults(undefined);
-          const scope = /leetcode\.(?:com|cn)\//i.test(problemQuery) ? "lc" :
-            /codeforces\.com\/|^(?:cf:?)?\d+\/?[a-z]\d*$/i.test(problemQuery.trim()) ? "cf" : judge;
-          await updateCatalog(scope);
-          setSearchResults(await command<Problem[]>("search_problems", { query: problemQuery, platform: scope }));
-        });
-      }}>
-        <label className="field">搜尋題目<input type="search" value={problemQuery} maxLength={500}
-          placeholder="題目名稱、網址或 Codeforces 題號（如 474B）" disabled={!!busy}
-          onChange={e => { setProblemQuery(e.target.value); setSearchResults(undefined); }}/></label>
-        <button disabled={!!busy || !problemQuery.trim()}>搜尋</button>
+  if (data && page === "practice") content = <div className="practice-layout">
+    <div className="practice-options" id="practice-options" hidden={!!problem && hidePicker}>
+      <header className="heading"><div><h1>下一題，練哪裡？</h1><p>從上次卡住的地方出發，用一道題驗證自己的理解。</p></div>
+        <span className="badge">{data.ai.connected ? "ChatGPT 已連結" : "本機模式"}</span></header>
+      <div className="row adaptive-controls">
+        <label className="check"><input type="checkbox" checked={adaptive} onChange={e => {
+          setAdaptive(e.target.checked);
+          localStorage.setItem("practice:auto", e.target.checked ? "on" : "off");
+          setSelection(empty);
+        }}/> 自動調整難度</label>
+        <strong>{judge === "cf" ? "Codeforces" : judge === "lc" ? "LeetCode" : "跨平台"} 建議 {judge === "cf" ?
+          (data.suggested?.cf ?? 800) + " 分" : stars(data.suggested?.[judge] ?? 2)}</strong>
+        <small className="muted">已同步 LeetCode {data.lc_synced} 題 · Codeforces {data.synced} 題</small>
+        <small>{judge === "cf" ? data.cf_catalog : judge === "lc" ? data.lc_catalog : data.cf_catalog + data.lc_catalog} 道快取題目</small>
+      </div>
+      <form className="filters panel" onSubmit={e => { e.preventDefault(); recommend(); }}>
+        <Select label="程式語言" options={data.languages.map(l => [l, l])} value={language} change={setLanguage}/>
+        <Select label="主題" options={[["random", "隨機主題"], ...Object.entries(data.topics).map(([id, tag]): [string, string] => [id, tag.name + " · " + tag.slug])]} value={topic} change={value=>{ setTopic(value); setSelection(empty); }}/>
+        <Select label="平台" options={[["all", "全部平台"], ...Object.entries(platform)]} value={judge} change={changeJudge} disabled={!!busy}/>
+        {judge === "cf"
+          ? <Select label="Codeforces 難度" options={codeforcesDifficulties} value={adaptive ? String(data.suggested?.cf ?? 800) : rating} change={value => { setRating(value); chooseManual(); }}/>
+          : <Select label="指定難度" options={(judge === "lc" ? [2,5,8] : Array.from({length:9},(_,i)=>i+1)).map(n => [String(n), stars(n)])}
+              value={adaptive ? String(data.suggested?.[judge] ?? 2) : judge === "lc" ? String(2 + 3*Math.floor((Number(level)-1)/3)) : level} change={value => { setLevel(value); chooseManual(); }}/>}
+        <button className="primary" disabled={!!busy}>推薦下一題</button>
+        <small className="muted">{adaptive ? "依完成紀錄與近期筆記調整" : "嚴格符合指定難度"}</small>
+        {data.ai.connected && <label className="check"><input type="checkbox" checked={aiPick} onChange={e => setAiPick(e.target.checked)}/> 讓 AI 參考近期筆記選題</label>}
       </form>
-      {searchResults?.map(p => <button key={p.id} type="button" className="candidate" disabled={!!busy}
-        onClick={async () => {
-          if (p.id === problem?.id) setShowNote(true);
-          else if (await confirmSwitch()) await startProblemNote(p).catch(error);
-        }}>
-        <span>{p.title}</span><small>{platform[p.platform]} · 記下這次練習</small>
-      </button>)}
-      {searchResults?.length === 0 && <>
-        <p className="muted">{/^https?:\/\//i.test(problemQuery)
-          ? "題庫沒有這道題。填寫題名和主題即可新增筆記。"
-          : "沒有符合的題目。可以貼上 LeetCode 或 Codeforces 的原題網址。"}</p>
-        {/^https?:\/\//i.test(problemQuery) && <form className="problem-search-fields" onSubmit={async e => {
-          e.preventDefault();
-          if (!await confirmSwitch()) return;
-          void run("正在加入題目…", async () => {
-            const next = await payload<Problem>("add_linked_problem", {
-              link: problemQuery, title: linkedTitle, topic: linkedTopic,
+      <div className="problem-lookup">
+        {catalogStatus && <small role="status" className="catalog-status">{catalogStatus}</small>}
+        <section className="panel problem-search">
+          <form className="problem-search-fields" onSubmit={e => {
+            e.preventDefault();
+            void run("正在搜尋題目…", async () => {
+              setSearchResults(undefined);
+              const scope = /leetcode\.(?:com|cn)\//i.test(problemQuery) ? "lc" :
+                /codeforces\.com\/|^(?:cf:?)?\d+\/?[a-z]\d*$/i.test(problemQuery.trim()) ? "cf" : judge;
+              await updateCatalog(scope);
+              setSearchResults(await command<Problem[]>("search_problems", { query: problemQuery, platform: scope }));
             });
-            await startProblemNote(next);
-          });
-        }}>
-          <label className="field">題目名稱<input value={linkedTitle} maxLength={200}
-            onChange={e => setLinkedTitle(e.target.value)}/></label>
-          <Select label="主題" options={Object.entries(data.topics).map(([id, tag]) => [id, tag.name])}
-            value={linkedTopic} change={setLinkedTopic}/>
-          <button disabled={!!busy || !linkedTitle.trim()}>加入並寫筆記</button>
-        </form>}
-      </>}
-    </section>
-    <div className="practice-stack">
-      {selection.eligible != null && <small role="status">{judge === "cf" ? selection.target + " 分" : stars(selection.target ?? 2)} · 符合條件且尚未完成 {selection.eligible} 題</small>}
-      <details className="panel shortlist" open={shortlistOpen} onToggle={e => setShortlistOpen(e.currentTarget.open)}>
-        <summary>推薦題目{selection.items.length > 0 && `（${selection.items.length}）`}</summary>{revealTopic && <p className="reason">{selection.reason}</p>}
-        {selection.items.map(p => <button key={p.id} type="button" className="candidate" aria-pressed={p.id === problem?.id}
-          disabled={!!busy} onClick={async () => { if (p.id !== problem?.id && await confirmSwitch()) await openPracticeProblem(p, practiceLanguage, practiceTopic).catch(error); }}>
-          <span>{p.title}</span><small>{platform[p.platform]} · {p.rating ?? stars(p.level)}{revealTopic && " · " + data.focuses[p.focus]}</small>
-        </button>)}
-        <div className="row action-row">
-          {judge !== "cf" && topic !== "random" && <button type="button" onClick={() => void run("正在開啟題庫…", () => openJudge("lc", "catalog", topic))}>LeetCode 主題題庫 ↗</button>}
-          {judge !== "lc" && <button type="button" disabled={!!busy} onClick={() => void run("正在更新 Codeforces 題庫…", async () => {
-            const count = await command<number>("refresh_codeforces_catalog");
-            await refresh();
-            notify("已更新 Codeforces 題庫：" + count + " 道可推薦題。請再點一次「推薦下一題」。");
-          })}>更新 Codeforces 題庫</button>}
-        </div>
-      </details>
-      {problem && <section className="panel workspace">
+          }}>
+            <label className="field">搜尋題目<input type="search" value={problemQuery} maxLength={500}
+              placeholder="題目名稱、網址或 Codeforces 題號（如 474B）" disabled={!!busy}
+              onChange={e => { setProblemQuery(e.target.value); setSearchResults(undefined); }}/></label>
+            <button disabled={!!busy || !problemQuery.trim()}>搜尋</button>
+          </form>
+          {searchResults?.map(p => <button key={p.id} type="button" className="candidate" disabled={!!busy}
+            onClick={async () => {
+              if (p.id === problem?.id) setShowNote(true);
+              else if (await confirmSwitch()) await startProblemNote(p).catch(error);
+            }}>
+            <span>{p.title}</span><small>{platform[p.platform]} · 記下這次練習</small>
+          </button>)}
+          {searchResults?.length === 0 && <>
+            <p className="muted">{/^https?:\/\//i.test(problemQuery)
+              ? "題庫沒有這道題。填寫題名和主題即可新增筆記。"
+              : "沒有符合的題目。可以貼上 LeetCode 或 Codeforces 的原題網址。"}</p>
+            {/^https?:\/\//i.test(problemQuery) && <form className="problem-search-fields" onSubmit={async e => {
+              e.preventDefault();
+              if (!await confirmSwitch()) return;
+              void run("正在加入題目…", async () => {
+                const next = await payload<Problem>("add_linked_problem", {
+                  link: problemQuery, title: linkedTitle, topic: linkedTopic,
+                });
+                await startProblemNote(next);
+              });
+            }}>
+              <label className="field">題目名稱<input value={linkedTitle} maxLength={200}
+                onChange={e => setLinkedTitle(e.target.value)}/></label>
+              <Select label="主題" options={Object.entries(data.topics).map(([id, tag]) => [id, tag.name])}
+                value={linkedTopic} change={setLinkedTopic}/>
+              <button disabled={!!busy || !linkedTitle.trim()}>加入並寫筆記</button>
+            </form>}
+          </>}
+        </section>
+        {selection.eligible != null && <small role="status">{judge === "cf" ? selection.target + " 分" : stars(selection.target ?? 2)} · 符合條件且尚未完成 {selection.eligible} 題</small>}
+        <details className="panel shortlist" open={shortlistOpen} onToggle={e => setShortlistOpen(e.currentTarget.open)}>
+          <summary>推薦題目{selection.items.length > 0 && `（${selection.items.length}）`}</summary>{revealTopic && <p className="reason">{selection.reason}</p>}
+          <div className="practice-candidates">
+            {selection.items.map(p => <button key={p.id} type="button" className="candidate" aria-pressed={p.id === problem?.id}
+              disabled={!!busy} onClick={async () => { if (p.id !== problem?.id && await confirmSwitch()) await openPracticeProblem(p, practiceLanguage, practiceTopic).catch(error); }}>
+              <span>{p.title}</span><small>{platform[p.platform]} · {p.rating ?? stars(p.level)}{revealTopic && " · " + data.focuses[p.focus]}</small>
+            </button>)}
+          </div>
+          <div className="row action-row">
+            {judge !== "cf" && topic !== "random" && <button type="button" onClick={() => void run("正在開啟題庫…", () => openJudge("lc", "catalog", topic))}>LeetCode 主題題庫 ↗</button>}
+            {judge !== "lc" && <button type="button" disabled={!!busy} onClick={() => void run("正在更新 Codeforces 題庫…", async () => {
+              const count = await command<number>("refresh_codeforces_catalog");
+              await refresh();
+              notify("已更新 Codeforces 題庫：" + count + " 道可推薦題。請再點一次「推薦下一題」。");
+            })}>更新 Codeforces 題庫</button>}
+          </div>
+        </details>
+      </div>
+    </div>
+    {problem && <section className="panel workspace">
         <div className="row title-row"><div><h2>{problem.title}</h2>
           <p className="muted">{platform[problem.platform]} · {problem.rating ?? stars(problem.level)} · {practiceLanguage} · <button type="button" className="text-button" aria-expanded={revealTopic} onClick={() => setRevealTopic(value => !value)}>
             {revealTopic ? "隱藏主題" : "顯示主題"}</button>
             {revealTopic && <span> {data.topics[practiceTopic === "random" ? problem.topic : practiceTopic]?.name ?? problem.topic} · {data.focuses[problem.focus]}</span>}</p></div>
-          <button className="text-button" onClick={() => void run("正在開啟原題…", () => command("open_problem", { id: problem.id }))}>開啟原題 ↗</button></div>
-        <PracticeTimer key={problem.id} id={problem.id}/>
-        <div className="row mode-row"><div className="segment" aria-label="教練模式">
-          <button aria-pressed={mode === "hint"} disabled={!!busy} onClick={() => setMode("hint")}>思路模式</button>
-          <button aria-pressed={mode === "solution"} disabled={!!busy || !data.ai.connected} onClick={() => setMode("solution")}>解答模式</button>
-        </div><small>{mode === "hint" ? (data.ai.connected ? "一次給一個方向" : "目前使用內建提示") : "完整程式碼與測例"}</small></div>
+          <div className="row">
+            <button type="button" aria-controls="practice-options" aria-expanded={!hidePicker}
+              onClick={() => setHidePicker(value => !value)}>{hidePicker ? "展開選題" : "收合選題"}</button>
+            <button className="text-button" onClick={() => void run("正在開啟原題…", () => command("open_problem", { id: problem.id }))}>開啟原題 ↗</button>
+          </div>
+        </div>
+        <div className="practice-actions">
+          <PracticeTimer key={problem.id} id={problem.id}/>
+          <div className="row mode-row"><div className="segment" aria-label="教練模式">
+            <button aria-pressed={mode === "hint"} disabled={!!busy} onClick={() => setMode("hint")}>思路模式</button>
+            <button aria-pressed={mode === "solution"} disabled={!!busy || !data.ai.connected} onClick={() => setMode("solution")}>解答模式</button>
+          </div><small>{mode === "hint" ? (data.ai.connected ? "一次給一個方向" : "目前使用內建提示") : "完整程式碼與測例"}</small></div>
+        </div>
         <details className="section"><summary>補充題意與 AI 程式碼審閱</summary>
           <label className="field">題意、限制或函式簽名<textarea rows={3} value={statement} maxLength={10000} onChange={e => setStatement(e.target.value)}/></label>
 
@@ -817,8 +874,7 @@ function App() {
           )}
         </div>
       </section>}
-    </div>
-  </>;
+  </div>;
 
   if (data && page === "notes") {
     const notes = data.notes.filter(([, n]) => {
@@ -922,8 +978,10 @@ function App() {
         onClick={async () => {
           if (id !== "practice" && !await confirmSwitch()) return;
           if (id === "notes") await refresh().catch(error);
+          if (id === "practice") setHidePicker(false);
           setPage(id);
         }}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav>
+      <InterfaceZoom/>
       <TemplateLibrary/>
     </aside>
     <main><div ref={pageStatus} className="status" aria-live="polite">{feedback}</div>
