@@ -1,6 +1,7 @@
 import { pythonTemplates, type TemplateId } from "./templates-python";
+import { javaTemplates } from "./templates-java";
 
-export const templateLanguages = ["C++", "Python"] as const;
+export const templateLanguages = ["C++", "Python", "Java"] as const;
 export type TemplateLanguage = typeof templateLanguages[number];
 export type Template = {
   id: string; title: string; category: string; guide: string;
@@ -9,7 +10,7 @@ export type Template = {
 
 const groups: Template[] = [];
 function add(id: TemplateId, title: string, category: string, code: string, guide: string) {
-  const variants = { "C++": code.trim(), Python: pythonTemplates[id].trim() };
+  const variants = { "C++": code.trim(), Python: pythonTemplates[id].trim(), Java: javaTemplates[id].trim() };
   groups.push({ id, title, category, guide: guide.trim(), code: variants });
 }
 
@@ -579,11 +580,11 @@ void example_ordered_set() {
 ## 什麼時候用
 需要一邊插入或刪除數值，一邊問「多少個值比 x 小？」或「第 k 小是誰？」時，可以用有序集合。每個值只保留一份。
 ## 如何查排名
-Python 用二分搜尋找第一個大於等於 x 的位置，這個位置就是比 x 小的元素個數。C++ 用排名樹，每個樹節點記住子樹大小。找第 k 小時，先看左子樹有幾個元素。如果 k 比左邊數量小，就往左。如果剛好相等，當前節點就是答案。否則跳過左子樹和自己，再往右找。
+Python 和 Java 用二分搜尋找第一個大於等於 x 的位置，這個位置就是比 x 小的元素個數。C++ 用排名樹，每個樹節點記住子樹大小。找第 k 小時，先看左子樹有幾個元素。如果 k 比左邊數量小，就往左。如果剛好相等，當前節點就是答案。否則跳過左子樹和自己，再往右找。
 ## 手推
 插入 10、30、20，排序後是 [10,20,30]。比 20 小的數只有 1 個，比 25 小的有 2 個。從 0 開始計算位次，位置 0 是最小值 10，位置 3 已超出範圍。
 ## 複雜度與限制
-選位次從 0 開始。Python 用排序陣列，查排名 O(log n)、取第 k 小 O(1)、插入和刪除 O(n)。C++ 版的操作都是 O(log n)。這份模板的鍵值不能重複。C++ 版需要 GNU GCC / libstdc++ 提供的 PBDS，Apple 系統預設的 clang++ / libc++ 編譯不了。
+選位次從 0 開始。Python 和 Java 用排序陣列，查排名 O(log n)、取第 k 小 O(1)、插入和刪除 O(n)。C++ 版的操作都是 O(log n)。這份模板的鍵值不能重複。C++ 版需要 GNU GCC / libstdc++ 提供的 PBDS，Apple 系統預設的 clang++ / libc++ 編譯不了。
 `);
 
 add("pbds-ordered-multiset", "有序多重集合與重複值排名", "有序集合與雜湊", `
@@ -621,7 +622,7 @@ struct OrderedMultiset {
 ## 手推
 依序插入 7、7、3，排序後是 [3,7,7]。比 7 小的數有 1 個，等於 7 的有 2 個。刪掉一個 7 之後，位置 1 仍然是 7。
 ## 複雜度與限制
-Python 用排序陣列，查排名 O(log n)、取第 k 小 O(1)、插入和刪除 O(n)。C++ 版每項常用操作 O(log n)。保持嚴格排序 std::less；less_equal 不符合 PBDS 樹的比較規則。需使用 GNU GCC / libstdc++。流水號必須保持唯一且小於 long long 最大值。
+Python 和 Java 用排序陣列，查排名 O(log n)、取第 k 小 O(1)、插入和刪除 O(n)。C++ 版每項常用操作 O(log n)。保持嚴格排序 std::less；less_equal 不符合 PBDS 樹的比較規則。需使用 GNU GCC / libstdc++。流水號必須保持唯一且小於 long long 最大值。
 `);
 
 add("pbds-hash", "雜湊表與頻率統計", "有序集合與雜湊", `
@@ -636,7 +637,7 @@ int frequency_example() {
 }
 `, `
 ## 什麼時候用
-要計數或快速查鍵值，且不需要保持排序時，可以使用雜湊表。Python 使用 dict，C++ 使用 GNU 的 gp_hash_table。
+要計數或快速查鍵值，且不需要保持排序時，可以使用雜湊表。Python 使用 dict，Java 使用 HashMap，C++ 使用 GNU 的 gp_hash_table。
 ## 手推
 依序掃描 [3,4,3]，frequency[3] 第一次建立值 0 後加到 1，第二次遇到 3 加到 2。只想查鍵是否存在時，用 find，因為 operator[] 可能建立新鍵。
 ## 複雜度與限制
@@ -897,7 +898,7 @@ int decimal_digits(std::uint64_t value) {
 ## 手推
 1000 除以 10 三次變 1，因此有 4 位。二進位 101 有 3 位。通常把 0 算一位。
 ## 成本
-十進位位數用反覆除法計算，時間為 O(log₁₀ n)。二進位位數可用 Python 的 bit_length 或 C++20 的 bit_width 求出。
+十進位位數用反覆除法計算，時間為 O(log₁₀ n)。二進位位數可用 Python 的 bit_length、Java 的 Long.numberOfLeadingZeros 或 C++20 的 bit_width 求出。
 `);
 
 add("ext-gcd","擴展歐幾里得與線性丟番圖方程","數論",`
@@ -1413,7 +1414,7 @@ int main() {
 }
 `,`
 ## 原理
-大量讀取整數時，先把輸入放進緩衝區，可以減少讀取次數。Python 用 sys.stdin.buffer.read().split() 一次讀入所有資料，C++ 則關掉串流同步並解除 cin 和 cout 的綁定。
+大量讀取整數時，先把輸入放進緩衝區，可以減少讀取次數。Python 用 sys.stdin.buffer.read().split() 一次讀入所有資料，Java 用 BufferedInputStream 逐個讀取整數，C++ 則關掉串流同步並解除 cin 和 cout 的綁定。
 ## 用法
 互動題需要逐次讀取資料，送出詢問後要手動 flush。Python 可改用 sys.stdin.buffer.readline()。C++ 關閉同步後避免混用 scanf 和 cin。
 ## C++ 編譯選項

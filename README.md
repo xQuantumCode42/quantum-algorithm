@@ -16,7 +16,7 @@ Windows x64 桌面版。從 GitHub Releases 取得執行檔後雙擊開啟。系
 
 - [搜尋題目](docs/screenshots/01-search.png) 可輸入題名、題號或支援的 LeetCode／Codeforces 網址。找不到的題目可以補上名稱與主題後直接寫筆記。
 - [C++ 編輯器](docs/screenshots/02-editor.png) 使用本機 PATH 中的 clang++ 或 g++。執行測資會在本機以目前使用者的權限執行程式，請只執行可信任的程式碼。可自行輸入測資，或[載入測資並畫圖](docs/screenshots/03-graph.png)。
-- [練習筆記](docs/screenshots/04-notes.png) 的「接續練習」會還原已儲存的程式碼、測資、對話與圖形。側欄的 [演算法模板](docs/screenshots/07-library.png) 可依名稱或分類搜尋，可切換 C++ 與 Python，也可新增或匯入自己的檔案。
+- [練習筆記](docs/screenshots/04-notes.png) 的「接續練習」會還原已儲存的程式碼、測資、對話與圖形。側欄的 [C++ 模板](docs/screenshots/07-library.png) 可依名稱或分類搜尋，也可新增或匯入自己的檔案。
 - 在[設定](docs/screenshots/05-settings.png)先儲存平台帳號，再開啟 [LeetCode 匯入視窗](docs/screenshots/06-import.png) 或同步 Codeforces。截圖使用示範資料。
 
 ## 從原始碼建置
