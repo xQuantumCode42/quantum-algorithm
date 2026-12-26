@@ -151,3 +151,7 @@ details button { margin-top: 8px; }
 
 .markdown img { display: block; max-width: 100%; height: auto; }
 .markdown .katex-display { overflow-x: auto; overflow-y: hidden; }
+.import-dialog { width: min(630px, 94vw); max-height: 90vh; overflow: auto; color: var(--text); }
+.import-dialog::backdrop { background: #080c11c9; }
+.import-dialog .status { position: sticky; top: -18px; background: var(--panel); padding-block: 6px; }
+.import-dialog .muted { font-size: .9rem; margin-top: 10px; }

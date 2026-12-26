@@ -130,7 +130,8 @@ function App() {
   const [find, setFind] = useState("");
   const [leetcodeList, setLeetcodeList] = useState("");
   const [leetcodeSnapshotText, setLeetcodeSnapshotText] = useState("");
-  const [showLeetcodeImport, setShowLeetcodeImport] = useState(false);
+  const leetcodeDialog = useRef<HTMLDialogElement>(null);
+  const pageStatus = useRef<HTMLDivElement>(null);
   const [problemQuery, setProblemQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Problem[]>();
   const [linkedTitle, setLinkedTitle] = useState("");
@@ -432,10 +433,18 @@ function App() {
   }
 
   function requirePlatformAccount(judge: keyof typeof platform) {
-    if (data?.[judge]) return true;
+    const handle = judge === "lc" ? lc : cf;
+    if (data?.[judge] && handle.trim() === data[judge]) return true;
     setPage("settings");
-    notify(`請先儲存 ${platform[judge]} 使用者名稱，再匯入已完成題目。`);
+    error(`請先儲存 ${platform[judge]} 使用者名稱，再匯入已完成題目。`);
+    pageStatus.current?.scrollIntoView({ block: "nearest" });
     return false;
+  }
+
+  function openLeetcodeImport() {
+    if (!requirePlatformAccount("lc")) return;
+    setStatus(undefined);
+    leetcodeDialog.current?.showModal();
   }
 
   async function showPlatformImportResult(judge: keyof typeof platform, count: number) {
@@ -446,6 +455,7 @@ function App() {
 
   function importPlatform(judge: keyof typeof platform, list?: string) {
     if (!requirePlatformAccount(judge)) return;
+    if (judge === "cf") pageStatus.current?.scrollIntoView({ block: "nearest" });
     void run(`正在匯入 ${platform[judge]} 已完成題目…`, async () => {
       const count = list === undefined ? await command<number>("import_platform", { platform: judge })
         : await command<number>("import_leetcode_list", { list });
@@ -685,38 +695,10 @@ function App() {
       <div className="row" role="group" aria-label="歷史紀錄操作">
         <button type="button" disabled={!!busy} onClick={importBackup}>匯入 JSON 備份</button>
         <button type="button" disabled={!!busy} onClick={exportBackup}>匯出個人歷史題庫</button>
-        <button type="button" disabled={!!busy} aria-expanded={showLeetcodeImport} aria-controls="leetcode-import"
-          onClick={() => setShowLeetcodeImport(open => !open)}>{importListLabel("lc")}</button>
+        <button type="button" disabled={!!busy} aria-haspopup="dialog" onClick={openLeetcodeImport}>{importListLabel("lc")}</button>
         <button type="button" disabled={!!busy} onClick={() => importPlatform("cf")}>{importListLabel("cf")}</button>
         <button type="button" disabled={!!busy} onClick={() => void run("正在開啟資料夾…", () => command("open_notes"))}>開啟資料夾 ↗</button>
       </div>
-      {showLeetcodeImport && <section className="section" id="leetcode-import" aria-label="LeetCode 已完成題單">
-        <p className="muted">登入 LeetCode 後開啟題目資料。可用 Ctrl+S 儲存成 HTML 或 JSON，也可直接貼上頁面顯示的 JSON。</p>
-        <div className="row action-row">
-          <button type="button" disabled={!!busy} onClick={() => void run("正在開啟 LeetCode 題目資料…", () => openJudge("lc", "problem-data"))}>開啟 LeetCode 題目資料 ↗</button>
-          <button type="button" disabled={!!busy} onClick={() => importLeetcodeSnapshot()}>選取題單檔案</button>
-          <button type="button" disabled={!!busy} onClick={() => importPlatform("lc")}>同步近期公開題單</button>
-        </div>
-        <details className="section">
-          <summary>貼上題單 JSON</summary>
-          <form onSubmit={event => { event.preventDefault(); importLeetcodeSnapshot(leetcodeSnapshotText); }}>
-            <label className="field">複製題目資料頁上從大括號開始的完整 JSON
-              <textarea rows={4} value={leetcodeSnapshotText} onChange={event => setLeetcodeSnapshotText(event.target.value)} spellCheck={false} />
-            </label>
-            <button disabled={!!busy || !leetcodeSnapshotText.trim()}>匯入貼上的題單</button>
-          </form>
-        </details>
-        <details className="section">
-          <summary>貼上已完成題目網址</summary>
-          <form onSubmit={event => { event.preventDefault(); importPlatform("lc", leetcodeList); }}>
-            <label className="field">每行貼上一個已完成題目的網址或 slug
-              <textarea rows={4} value={leetcodeList} onChange={event => setLeetcodeList(event.target.value)}
-                placeholder="https://leetcode.com/problems/two-sum/" spellCheck={false} />
-            </label>
-            <button disabled={!!busy || !leetcodeList.trim()}>匯入題單</button>
-          </form>
-        </details>
-      </section>}
       <div className="practice-grid"><section className="panel">
         <label className="field">搜尋筆記<input value={find} onChange={e => setFind(e.target.value)} placeholder="題目、語言或卡點"/></label>
         {!notes.length && <p className="muted">{data.notes.length ? "沒有符合的筆記。" : "還沒有練習筆記。"}</p>}
@@ -755,14 +737,14 @@ function App() {
         <div className="row action-row">
           <button type="button" onClick={() => void run("正在開啟 LeetCode…", () => openJudge("lc", "account"))}>登入 LeetCode ↗</button>
           <button type="button" disabled={!data.lc} onClick={() => void run("正在開啟個人頁…", () => openJudge("lc", "profile"))}>開啟已儲存的個人頁 ↗</button>
-          <button type="button" disabled={!!busy} onClick={() => { setShowLeetcodeImport(true); setPage("notes"); }}>{importListLabel("lc")}</button>
+          <button type="button" disabled={!!busy} aria-haspopup="dialog" onClick={openLeetcodeImport}>{importListLabel("lc")}</button>
         </div>
-        <p className="muted">已記錄 {data.lc_synced} 道已完成題。完整題單可到「練習筆記」從登入後儲存的 LeetCode 題目資料匯入。</p>
+        <p className="muted">已記錄 {data.lc_synced} 道已完成題。可匯入完整題單，或同步最近 20 筆公開通過紀錄。</p>
         <label className="field">Codeforces handle<input value={cf} onChange={e => setCf(e.target.value)} maxLength={50}/></label>
         <div className="row action-row">
           <button type="button" onClick={() => void run("正在開啟 Codeforces…", () => openJudge("cf", "account"))}>登入 Codeforces ↗</button>
           <button type="button" disabled={!data.cf} onClick={() => void run("正在開啟個人頁…", () => openJudge("cf", "profile"))}>開啟已儲存的個人頁 ↗</button>
-          <button type="button" disabled={!!busy || !data.cf || cf !== data.cf} onClick={() => importPlatform("cf")}>{importListLabel("cf")}</button>
+          <button type="button" disabled={!!busy} onClick={() => importPlatform("cf")}>{importListLabel("cf")}</button>
         </div>
         <p className="muted">已記錄 {data.synced} 道已完成題。匿名題庫快取 {data.cf_catalog} 題。</p>
         <label className="field">Markdown 資料夾<input value={notesPath} onChange={e => setNotesPath(e.target.value)} placeholder="留空使用預設位置"/></label>
@@ -796,6 +778,7 @@ function App() {
       </section>
     </div></>;
 
+  const feedback = (busy?.location === "page" && busy.label) || (status && <span className={status.error ? "error" : "success"}>{status.text}</span>);
   return <div className="app">
     <aside className="sidebar"><div className="brand"><span className="logo" aria-hidden="true">Q</span><span>Quantum<br/>Algorithm</span></div>
       <nav aria-label="工作區">{pages.map(([id, icon, name]) => <button key={id} aria-current={page === id ? "page" : undefined}
@@ -806,8 +789,41 @@ function App() {
         }}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav>
       <TemplateLibrary/>
     </aside>
-    <main><div className="status" aria-live="polite">{(busy?.location === "page" && busy.label) || (status && <span className={status.error ? "error" : "success"}>{status.text}</span>)}</div>
+    <main><div ref={pageStatus} className="status" aria-live="polite">{feedback}</div>
       {content}</main>
+    <dialog className="panel import-dialog" ref={leetcodeDialog} aria-labelledby="leetcode-title">
+      <div className="row title-row"><h2 id="leetcode-title">匯入 LeetCode 題單</h2>
+        <button type="button" onClick={() => leetcodeDialog.current?.close()}>關閉</button>
+      </div>
+      <p>帳號 <strong>{data?.lc}</strong> · 已記錄 {data?.lc_synced} 道已完成題</p>
+      <div className="status" aria-live="polite">{feedback}</div>
+      <p className="muted">登入 LeetCode 後開啟題目資料。可用 Ctrl+S 儲存成 HTML 或 JSON，也可直接貼上頁面顯示的 JSON。</p>
+      <div className="row action-row">
+        <button type="button" disabled={!!busy} onClick={() => void run("正在開啟 LeetCode 題目資料…", () => openJudge("lc", "problem-data"))}>開啟 LeetCode 題目資料 ↗</button>
+        <button type="button" disabled={!!busy} onClick={() => importLeetcodeSnapshot()}>選取題單檔案</button>
+        <button type="button" disabled={!!busy} onClick={() => importPlatform("lc")}>同步近期公開題單</button>
+      </div>
+      <p className="muted">公開同步只會讀取最近 20 筆通過紀錄。要匯入全部已完成題，請選取檔案或貼上完整 JSON。</p>
+      <details className="section">
+        <summary>貼上題單 JSON</summary>
+        <form onSubmit={event => { event.preventDefault(); importLeetcodeSnapshot(leetcodeSnapshotText); }}>
+          <label className="field">複製題目資料頁上從大括號開始的完整 JSON
+            <textarea rows={4} value={leetcodeSnapshotText} onChange={event => setLeetcodeSnapshotText(event.target.value)} spellCheck={false} />
+          </label>
+          <button disabled={!!busy || !leetcodeSnapshotText.trim()}>匯入貼上的題單</button>
+        </form>
+      </details>
+      <details className="section">
+        <summary>貼上已完成題目網址</summary>
+        <form onSubmit={event => { event.preventDefault(); importPlatform("lc", leetcodeList); }}>
+          <label className="field">每行貼上一個已完成題目的網址或 slug
+            <textarea rows={4} value={leetcodeList} onChange={event => setLeetcodeList(event.target.value)}
+              placeholder="https://leetcode.com/problems/two-sum/" spellCheck={false} />
+          </label>
+          <button disabled={!!busy || !leetcodeList.trim()}>匯入題單</button>
+        </form>
+      </details>
+    </dialog>
     {planWelcome && <div className="modal-backdrop"><section className="panel plan-dialog" role="dialog" aria-modal="true" aria-labelledby="plan-title">
       <h2 id="plan-title">已連結 ChatGPT 訂閱</h2>
       <p>符合資格的 AI 請求會使用你的 ChatGPT 訂閱用量，可在 ChatGPT 設定查看和管理授權。</p>
