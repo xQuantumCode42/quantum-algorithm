@@ -1,3 +1,4 @@
+import { Toolchains } from "./toolchains";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
@@ -757,8 +758,9 @@ function App() {
   }
 
   if (data && page === "settings") content = <>
-    <header className="heading"><div><h1>設定</h1><p>管理筆記路徑、刷題平台和 AI 教練。</p></div></header>
+    <header className="heading"><div><h1>設定</h1><p>管理本機工具鏈、筆記路徑、刷題平台和 AI 教練。</p></div></header>
     <div className="settings-grid">
+      <Toolchains/>
       <form className="panel" onSubmit={e => { e.preventDefault(); void run("正在儲存設定…", async () => {
         await persistNote();
         await payload("save_settings", { lc, cf, notes: notesPath });
