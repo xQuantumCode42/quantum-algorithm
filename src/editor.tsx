@@ -1,3 +1,5 @@
+import { adapt, slug } from "./leetcode-runner";
+import type { Details } from "./statement";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { basicSetup } from "codemirror";
@@ -14,6 +16,7 @@ import type { TestCase } from "./practice";
 type Check = { ok: boolean; diagnostics: string; results: { status: string; output: string; stderr: string }[] };
 type Props = {
   code: string; change: (value: string) => void; cases: TestCase[];
+  leetcode?: Details;
   language: string; changeLanguage: (value: string) => void; languages: string[];
 };
 const runnable = ["C++", "Python", "Python3", "Java"];
@@ -68,7 +71,12 @@ function CodePane({ language, code, change }: Pick<Props, "language" | "code" | 
   return <><div className="code-pane" ref={host}/>{warning && <p role="alert">{warning}</p>}</>;
 }
 
-export function PracticeEditor({ code, change, cases, language, changeLanguage, languages }: Props) {
+export function PracticeEditor({ code, change, cases, language, changeLanguage, languages, leetcode }: Props) {
+  const [useMethod, setUseMethod] = useState(true);
+  const template = leetcode?.snippets?.find(row => row.langSlug === slug(language))?.code;
+  const callable = !!leetcode?.signature?.name && !!template;
+  const method = callable && useMethod && (language.startsWith("Python") ? !/^(?:if __name__|print\()/m.test(code)
+    : language === "C++" ? !/\bmain\s*\(/.test(code) : !/\bstatic\s+void\s+main\s*\(/.test(code));
   const [full, setFull] = useState(false);
   const [report, setReport] = useState<Check>();
   const [failure, setFailure] = useState("");
@@ -80,11 +88,11 @@ export function PracticeEditor({ code, change, cases, language, changeLanguage, 
     revision.current++;
     setReport(undefined);
     setFailure("");
-  }, [code, language, cases]);
+  }, [code, language, cases, method, leetcode]);
   useEffect(() => {
     let current = true;
     setLint("");
-    if (language !== "C++" || !code.trim() || running || report) return;
+    if (method || language !== "C++" || !code.trim() || running || report) return;
     const timeout = window.setTimeout(() => {
       invoke<Check>("check_solution", { language, code }).then(
         result => { if (current) setLint(result.diagnostics); },
@@ -92,14 +100,15 @@ export function PracticeEditor({ code, change, cases, language, changeLanguage, 
       );
     }, 850);
     return () => { current = false; window.clearTimeout(timeout); };
-  }, [language, code, running, report]);
+  }, [language, code, running, report, method]);
   async function run(tests?: TestCase[]) {
     const request = revision.current;
     setRunning(true);
     setReport(undefined);
     setFailure("");
     try {
-      const result = await invoke<Check>("check_solution", { language, code, cases: tests });
+      const submission = method ? adapt(language, code, tests, leetcode) : { code, cases: tests };
+      const result = await invoke<Check>("check_solution", { language, ...submission });
       if (request === revision.current) setReport(result);
     } catch (error) {
       if (request === revision.current) setFailure(String(error));
@@ -115,6 +124,12 @@ export function PracticeEditor({ code, change, cases, language, changeLanguage, 
       <small>Tab 縮排 · Ctrl+Space 補全</small>
       <button type="button" onClick={() => setFull(v => !v)}>{full ? "離開全螢幕" : "全螢幕"}</button>
     </div>
+    {callable && <div className="row lc-method">
+      <label className="check"><input type="checkbox" checked={useMethod} onChange={event=>setUseMethod(event.target.checked)}/>
+        呼叫 Solution.{leetcode.signature?.name}</label>
+      <button type="button" onClick={() => { if (!code.trim() || confirm("以原題的函式簽名取代目前程式碼？")) change(template!); }}>載入函式簽名</button>
+      <small>{method ? "每個參數一行 JSON。支援基本型別和陣列，其他型別可切換標準輸入。" : "標準輸入模式"}</small>
+    </div>}
     <div className="editor-sizer"><CodePane code={code} change={change} language={language}/>
       {!full && <ResizeBar axis="height"/>}
     </div>

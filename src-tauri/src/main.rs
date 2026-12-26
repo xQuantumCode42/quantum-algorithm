@@ -5,6 +5,8 @@ mod judges;
 mod practice;
 mod toolchains;
 mod history;
+mod difficulty;
+mod leetcode;
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -78,8 +80,8 @@ fn io_error(e: std::io::Error) -> String { format!("無法讀寫檔案：{e}") }
 
 impl App {
     fn problem(&self, id: &str) -> Result<Problem> {
-        self.catalog.problems.iter().find(|p| p.id == id).cloned()
-            .or_else(|| self.remote.lock().unwrap().iter().find(|p| p.id == id).cloned())
+        self.remote.lock().unwrap().iter().find(|p| p.id == id).cloned()
+            .or_else(|| self.catalog.problems.iter().find(|p| p.id == id).cloned())
             .or_else(|| self.added.lock().unwrap().iter().find(|p| p.id == id).cloned())
             .ok_or_else(|| "請先選擇一道題。".into())
     }
@@ -158,8 +160,11 @@ async fn app_state(app: State<'_, App>) -> Result<Value> {
     let config = app.settings.lock().unwrap();
     let remote = app.remote.lock().unwrap();
     let mut problems = app.catalog.problems.clone();
+    for p in &mut problems {
+        if let Some(updated) = remote.iter().find(|item|item.id == p.id) { *p = updated.clone(); }
+    }
     let noted: HashSet<_> = notes.iter().map(|(_, n)| n.problem.as_str()).collect();
-    problems.extend(remote.iter().filter(|p| noted.contains(p.id.as_str())).cloned());
+    problems.extend(remote.iter().filter(|p| noted.contains(p.id.as_str()) && !app.catalog.problems.iter().any(|built| built.id == p.id)).cloned());
     problems.extend(app.added.lock().unwrap().iter().filter(|p| noted.contains(p.id.as_str())).cloned());
     Ok(json!({
         "topics": app.catalog.topics, "focuses": app.catalog.focuses,
@@ -167,7 +172,11 @@ async fn app_state(app: State<'_, App>) -> Result<Value> {
         "notes": notes, "path": path, "lc": config.lc, "cf": config.cf,
         "synced": history::solved(&config, "cf").map_or(0, |ids| ids.len()),
         "lc_synced": history::solved(&config, "lc").map_or(0, |ids| ids.len()),
-        "ai": ai, "cf_catalog": remote.len()
+        "ai": ai, "cf_catalog": remote.iter().filter(|p| p.platform == "cf").count(),
+        "lc_catalog": remote.iter().filter(|p| p.platform == "lc").count(),
+        "suggested": (["cf","lc","all"]).into_iter().map(|platform| {
+            (platform,difficulty::suggested(remote.iter().chain(app.catalog.problems.iter()), &config, &notes, platform))
+        }).collect::<BTreeMap<_,_>>()
     }))
 }
 
@@ -206,7 +215,7 @@ async fn external(request: reqwest::RequestBuilder) -> Result<Value> {
 }
 
 #[tauri::command]
-fn search_problems(app: State<App>, query: String) -> Vec<Problem> {
+fn search_problems(app: State<App>, query: String, platform: Option<String>) -> Vec<Problem> {
     let query = query.trim().to_lowercase();
     if query.is_empty() || query.len() > 500 { return Vec::new(); }
     let url_id = problem_link(&query).map(|(id, _, _)| id.to_lowercase());
@@ -214,7 +223,9 @@ fn search_problems(app: State<App>, query: String) -> Vec<Problem> {
     let added = app.added.lock().unwrap();
     let mut seen = HashSet::new();
     let mut matches = Vec::new();
-    for p in app.catalog.problems.iter().chain(remote.iter()).chain(added.iter()) {
+    let fetched: HashSet<_> = remote.iter().map(|p| p.platform.as_str()).collect();
+    for p in remote.iter().chain(app.catalog.problems.iter().filter(|p| !fetched.contains(p.platform.as_str()))).chain(added.iter()) {
+        if platform.as_deref().is_some_and(|judge| judge != "all" && p.platform != judge) { continue; }
         let id = p.id.to_lowercase();
         let title = p.title.to_lowercase();
         let short_id = id.split_once(':').map_or(id.as_str(), |(_, short)| short);
@@ -275,11 +286,16 @@ fn add_linked_problem(app: State<App>, data: Value) -> Result<Problem> {
 
 #[tauri::command]
 async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
+    recommend_from_catalog(&app, data).await
+}
+
+async fn recommend_from_catalog(app: &App, data: Value) -> Result<Value> {
     let mut topic = text(&data, "topic", 80)?;
     let platform = text(&data, "platform", 10)?;
     let lang = language(&data)?;
     let codeforces = platform == "cf";
-    let level = data["level"].as_u64().filter(|&value| {
+    let auto = data["auto"] == true;
+    let requested = data["level"].as_u64().filter(|&value| {
         if codeforces { (800..=3000).contains(&value) && value % 100 == 0 }
         else { (1..=9).contains(&value) }
     }).ok_or("請選擇難度。")?;
@@ -298,23 +314,28 @@ async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
         let label = &app.catalog.topics[restricted_topic.unwrap()].name;
         return Ok(json!({"items": [], "reason": format!("這個環境請選 LeetCode 的「{label}」主題。")}));
     }
+    let all_notes = app.notes()?;
+    let level = if auto {
+        let settings = app.settings.lock().unwrap();
+        let remote = app.remote.lock().unwrap();
+        difficulty::suggested(remote.iter().chain(app.catalog.problems.iter()), &settings, &all_notes, &platform)
+    } else { requested };
     let mut candidates: Vec<_> = {
         let remote = app.remote.lock().unwrap();
         let mut known = HashSet::new();
-        app.catalog.problems.iter().chain(remote.iter())
+        let fetched: HashSet<_> = remote.iter().map(|p|p.platform.as_str()).collect();
+        remote.iter().chain(app.catalog.problems.iter().filter(|p| !fetched.contains(p.platform.as_str())))
             .filter(|p| restricted_topic.map_or(!matches!(p.topic.as_str(), "database" | "shell"), |only| p.topic == only))
             .filter(|p| lang != "Pandas" || p.id == "lc:big-countries")
             .filter(|p| platform == "all" || p.platform == platform)
             .filter(|p| topic == "random" || p.topic == topic || p.tags.contains(&topic))
-            .filter(|p| known.insert(p.id.as_str()))
             .filter(|p| !codeforces || p.rating.is_some())
+            .filter(|p| known.insert(p.id.as_str()))
             .cloned()
             .collect()
     };
     if candidates.is_empty() {
-        let reason = if codeforces { "沒有符合的分級題目。請更新 Codeforces 題庫或更換主題。" }
-            else { "這個主題目前沒有可直接推薦的題目。可開啟平台題庫瀏覽。" };
-        return Ok(json!({"items": [], "reason": reason}));
+        return Ok(json!({"items":[], "reason":"目前語言、主題和平台的交集沒有可選題目。可改選隨機主題或其他平台。"}));
     }
     {
         let settings = app.settings.lock().unwrap();
@@ -324,47 +345,45 @@ async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
     if candidates.is_empty() {
         return Ok(json!({"items":[],"reason":"符合條件的題目都已列入平台已完成題單。可以改選主題或平台。"}));
     }
-    if topic == "random" {
-        let mut topics: Vec<_> = candidates.iter().flat_map(|p| std::iter::once(&p.topic).chain(&p.tags))
-            .filter(|id| app.catalog.topics.contains_key(*id)
-                && restricted_topic.is_none_or(|only| id.as_str() == only)).cloned().collect();
-        topics.sort();
-        topics.dedup();
-        let index = (uuid::Uuid::new_v4().as_u128() % topics.len() as u128) as usize;
-        topic = topics.swap_remove(index);
-        candidates.retain(|p| p.topic == topic || p.tags.contains(&topic));
+    let solved: HashSet<_> = all_notes.iter().map(|(_, n)| n).filter(|n| n.result != "stuck")
+        .map(|n| n.problem.as_str()).collect();
+    candidates.retain(|p| !solved.contains(p.id.as_str()));
+    difficulty::narrow(&mut candidates, codeforces, level, auto);
+    if candidates.is_empty() {
+        let unit = if codeforces { "分" } else { "星" };
+        return Ok(json!({"items":[], "reason":format!("這組篩選條件下沒有未完成的 {level} {unit}題。可改用隨機主題或更新題庫。")}));
     }
-    let all_notes = app.notes()?;
+    let pool_count = candidates.len();
+    if topic == "random" {
+        let index = (uuid::Uuid::new_v4().as_u128() % candidates.len() as u128) as usize;
+        let chosen = candidates[index].topic.clone();
+        if app.catalog.topics.contains_key(&chosen) {
+            topic = chosen;
+            candidates.retain(|p| p.topic == topic || p.tags.contains(&topic));
+        }
+    }
     let history: Vec<_> = all_notes.iter().map(|(_, n)| n)
         .filter(|n| app.catalog.focuses.contains_key(&n.focus) && RESULTS.iter().any(|(id, _)| *id == n.result))
         .filter(|n| n.topic == topic && (n.language == lang || (n.language == "Python" && lang == "Python3"))).collect();
-    let solved: HashSet<_> = history.iter().filter(|n| n.result != "stuck").map(|n| n.problem.as_str()).collect();
     let mut seen = HashSet::new();
     let recent: Vec<_> = history.iter().copied().filter(|n| seen.insert(n.problem.as_str())).take(8).collect();
     let gaps: Vec<_> = recent.iter().filter(|n| n.result != "solo").collect();
     let focus = gaps.iter().rev().map(|n| n.focus.as_str()).max_by_key(|tag|
         gaps.iter().filter(|n| n.focus == *tag).count()).unwrap_or_default();
     let count = gaps.iter().filter(|n| n.focus == focus).count();
-    let target = if !codeforces && recent.len() >= 2 && recent[..2].iter().all(|n| n.result == "solo") { (level + 1).min(9) } else { level };
     let last = history.first().map(|n| n.problem.as_str()).unwrap_or_default();
-    let fresh = candidates.iter().any(|p| !solved.contains(p.id.as_str()));
-    if fresh { candidates.retain(|p| !solved.contains(p.id.as_str())); }
-    let difficulty = |p: &Problem| if codeforces { p.rating.unwrap_or_default() } else { u64::from(p.level) };
-    candidates.sort_by_key(|p| {
-        let distance = difficulty(p).abs_diff(target);
-        if codeforces { (false, distance, p.id == last, p.focus != focus) }
-        else { (p.id == last, distance, p.focus != focus, p.rating.is_some()) }
-    });
+    let difficulty = |p: &Problem| difficulty::difficulty(p, codeforces);
+    candidates.sort_by_cached_key(|p| (p.id == last, p.focus != focus, uuid::Uuid::new_v4().as_u128()));
+    let target = level;
     let mut reason = match count {
-        0 if target > level => "最近兩道不同的題都獨立完成，可以試較難的題。".into(),
+        0 if auto => format!("依已同步的完成紀錄和近期筆記，建議難度為 {target}。"),
         0 => "從所選難度開始。做完後記下下一次想驗證的觀念。".into(),
         1 => format!("最近有一道題在「{}」需要協助，可用下一題驗證這個觀念。", app.catalog.focuses[focus]),
         _ => format!("最近有 {count} 道不同的題在「{}」需要協助，優先找相關題目。", app.catalog.focuses[focus]),
     };
     if count > 0 && candidates[0].focus != focus {
-        reason += &format!("目前首選題著重「{}」。", app.catalog.focuses[&candidates[0].focus]);
+        reason += &format!("目前首選題著重「{}」。", app.catalog.focuses.get(&candidates[0].focus).map(String::as_str).unwrap_or("實作"));
     }
-    if !fresh { reason += "這組題目都已完成，可挑一題複習。"; }
     if difficulty(&candidates[0]) != target {
         let unit = if codeforces { " 分" } else { " 星" };
         reason += &format!("目標難度為 {target}{unit}，首選題為 {}{unit}。", difficulty(&candidates[0]));
@@ -390,7 +409,8 @@ async fn recommend(app: State<'_, App>, data: Value) -> Result<Value> {
         source = "AI 選題";
     }
     candidates.truncate(3);
-    Ok(json!({"items":candidates,"reason":reason,"source":source,"topic":topic}))
+    debug_assert!(auto || candidates.iter().all(|p| difficulty(p) == level));
+    Ok(json!({"eligible":pool_count,"target":target, "items":candidates,"reason":reason,"source":source,"topic":topic}))
 }
 
 #[tauri::command]
@@ -474,7 +494,7 @@ fn save_note(app: State<App>, data: Value) -> Result<String> {
         result, focus: focus.clone(), observation, date: Local::now().to_rfc3339(), workspace };
     let meta = serde_json::to_string(&note).map_err(|e| e.to_string())?.replace("-->", "\\u002d\\u002d>");
     let markdown = format!("{MARKER}{meta} -->\n\n# {}\n\n- 原題：<{}>\n- 主題：[[{}]]\n- 日期：{}\n- 語言：{}\n- 結果：{result_name}\n- 練習重點：[[{focus_name}]]\n\n## 學習觀察\n\n{}\n",
-        problem.title, problem.url, app.catalog.topics[&note.topic].name, note.date, note.language, note.observation);
+        problem.title, problem.url, app.catalog.topics.get(&note.topic).map_or("其他", |t|t.name.as_str()), note.date, note.language, note.observation);
     let dir = app.notes_path();
     let mut filename = text(&data, "file", 64)?;
     if filename.is_empty() {
@@ -589,7 +609,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, open_problem, open_notes,
             history::export_backup, history::preview_backup, history::import_backup, history::import_platform, history::import_leetcode_list,
             history::import_leetcode_snapshot,
-            judges::open_judge, judges::refresh_codeforces_catalog, practice::check_solution, practice::practice_content,
+            judges::open_judge, judges::refresh_codeforces_catalog, practice::check_solution, practice::practice_content, practice::translate_problem, leetcode::sync_leetcode, leetcode::refresh_catalog, leetcode::leetcode_login,
             toolchains::toolchain_status, toolchains::install_toolchain,
             chatgpt::chatgpt_sign_in, chatgpt::chatgpt_sign_out, chatgpt::chatgpt_model])
         .run(tauri::generate_context!())
