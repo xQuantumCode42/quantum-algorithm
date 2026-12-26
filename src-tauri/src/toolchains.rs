@@ -6,60 +6,39 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     time::Duration,
 };
 
-// Windows x64 portable archives. Pin each publisher's SHA-256 before extracting any files.
+// Only the embedded catalog can specify URLs, archive names and checksums.
+#[derive(serde::Deserialize)]
 struct Package {
-    language: &'static str,
-    version: &'static str,
-    url: &'static str,
-    sha256: &'static str,
+    language: String,
+    version: String,
+    url: String,
+    sha256: String,
     bytes: u64,
-    folder: &'static str,
-    required: &'static [&'static str],
+    folder: String,
+    program: String,
+    os: String,
+    arch: String,
 }
 
-const CPP: Package = Package {
-    language: "C++",
-    version: "LLVM-MinGW 20261215",
-    url: "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip",
-    sha256: "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797",
-    bytes: 190743735,
-    folder: "llvm-mingw-20261215-ucrt-x86_64",
-    required: &["bin/clang++.exe", "bin/clang.exe", "bin/ld.lld.exe"],
-};
-
-const PYTHON: Package = Package {
-    language: "Python",
-    version: "CPython 3.14.11",
-    url: "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
-    sha256: "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964",
-    bytes: 12663205,
-    folder: "python-3.14.11-embed-amd64",
-    required: &["python.exe", "python314.zip"],
-};
-
-const JAVA: Package = Package {
-    language: "Java",
-    version: "Temurin JDK 17.0.21.1+2",
-    url: "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_windows_hotspot_17.0.21.1_2.zip",
-    sha256: "eafba0944f777abdc74d5aad16049c9b5a1275b6ce99e2939ba9f7f3e6f08c87",
-    bytes: 191150540,
-    folder: "jdk-17.0.21.1+2",
-    required: &["bin/javac.exe", "bin/java.exe", "lib/modules"],
-};
-
-const PACKAGES: [&Package; 3] = [&CPP, &PYTHON, &JAVA];
+static PACKAGES: LazyLock<Vec<Package>> = LazyLock::new(|| {
+    let catalog: Vec<Package> = serde_json::from_str(include_str!("../toolchains.json"))
+        .expect("invalid toolchain catalog");
+    catalog.into_iter().filter(|p| p.os == std::env::consts::OS && p.arch == std::env::consts::ARCH).collect()
+});
 
 fn install_dir(exe: &Path) -> Result<PathBuf> {
     let parent = exe.parent().ok_or("找不到應用程式目錄。")?;
-    // Dev binaries may live under src-tauri/target or release/<version>.
     let project = parent.ancestors().find(|dir| {
         dir.join("src-tauri/tauri.conf.json").is_file() && dir.join("package.json").is_file()
     });
-    Ok(project.unwrap_or(parent).join(".toolchains"))
+    // Keep portable installs outside the signed macOS application bundle.
+    let bundle = parent.ancestors().find(|dir| dir.extension().is_some_and(|ext| ext == "app"));
+    let base = project.or_else(|| bundle.and_then(Path::parent)).unwrap_or(parent);
+    Ok(base.join(".toolchains"))
 }
 
 fn root() -> Result<PathBuf> {
@@ -67,30 +46,66 @@ fn root() -> Result<PathBuf> {
 }
 
 impl Package {
+    fn bin(&self, home: &Path) -> PathBuf {
+        match (self.os.as_str(), self.language.as_str()) {
+            ("windows", "Python") => home.to_owned(),
+            ("macos", "Java") => home.join("Contents/Home/bin"),
+            _ => home.join("bin"),
+        }
+    }
+
     fn ready(&self, home: &Path) -> bool {
-        self.required.iter().all(|file| home.join(file).is_file())
+        let bin = self.bin(home);
+        if !bin.join(format!("{}{}", self.program, std::env::consts::EXE_SUFFIX)).is_file() {
+            return false;
+        }
+        match self.language.as_str() {
+            "Java" => bin.join(format!("java{}", std::env::consts::EXE_SUFFIX)).is_file()
+                && bin.parent().unwrap().join("lib/modules").is_file(),
+            "Python" if cfg!(windows) => {
+                let v = self.version.split_whitespace().last().unwrap_or_default();
+                let digits = v.split('.').take(2).collect::<String>();
+                bin.join(format!("python{digits}.zip")).is_file()
+            }
+            "C++" if self.program == "g++" => home.join("include/c++").is_dir(),
+            _ => true,
+        }
     }
 
     fn local(&self, root: &Path) -> Option<PathBuf> {
-        let home = root.join(self.folder);
+        let home = root.join(&self.folder);
         self.ready(&home).then_some(home)
     }
 }
 
-// Absolute executables and child-only environment overrides keep each compiler and
-// its helper processes together. Existing system tools remain a fallback.
+fn selection_path(root: &Path, language: &str) -> PathBuf {
+    root.join(match language {
+        "C++" => "active-cpp",
+        "Java" => "active-java",
+        _ => "active-python",
+    })
+}
+
+fn selected(root: &Path, language: &str) -> Option<&'static Package> {
+    let key = fs::read_to_string(selection_path(root, language)).unwrap_or_default();
+    let available = || PACKAGES.iter().filter(|p| p.language == language && p.local(root).is_some());
+    available().find(|p| p.folder == key).or_else(|| available().next())
+}
+
+// Absolute paths and child-only overrides isolate compilers without mutating the desktop environment.
 pub fn command(language: &str, name: &str) -> Option<Command> {
-    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        return None;
-    }
-    let package = PACKAGES.iter().find(|p| p.language == language)?;
-    let home = package.local(&root().ok()?)?;
-    let bin = if language == "Python" { home.clone() } else { home.join("bin") };
-    let mut cmd = Command::new(bin.join(format!("{name}.exe")));
+    let root = root().ok()?;
+    let package = selected(&root, language)?;
+    let bin = package.bin(&root.join(&package.folder));
+    let executable = if language == "Java" { name } else { &package.program };
+    let mut cmd = Command::new(bin.join(format!("{executable}{}", std::env::consts::EXE_SUFFIX)));
+    #[cfg(windows)]
     cmd.env("PATH", &bin);
+    #[cfg(unix)]
+    cmd.env("PATH", std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")]).ok()?);
     match language {
         "Java" => {
-            cmd.env("JAVA_HOME", home);
+            cmd.env("JAVA_HOME", bin.parent()?);
             for key in ["CLASSPATH", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVAC_OPTIONS"] {
                 cmd.env_remove(key);
             }
@@ -117,15 +132,18 @@ static ACTIVE: Mutex<Option<Progress>> = Mutex::new(None);
 #[tauri::command]
 pub fn toolchain_status() -> Result<Value> {
     let root = root()?;
-    let packages: Vec<_> = PACKAGES.iter().map(|p| {
-        json!({
-            "language":p.language, "version":p.version, "bytes":p.bytes,
-            "installed":p.local(&root).is_some(),
-        })
-    }).collect();
+    let mut groups = Vec::new();
+    for language in ["C++", "Python", "Java"] {
+        let current = selected(&root, language);
+        let versions: Vec<_> = PACKAGES.iter().filter(|p| p.language == language).map(|p| {
+            json!({"id": &p.folder, "version": &p.version, "bytes": p.bytes, "installed": p.local(&root).is_some(),
+                "url":&p.url,"sha256":&p.sha256})
+        }).collect();
+        groups.push(json!({"language":language,"active":current.map(|p| &p.folder),"versions":versions}));
+    }
     let active = ACTIVE.lock().unwrap().clone();
-    Ok(json!({"root":root,"packages":packages,"active":active,
-        "supported":cfg!(all(target_os = "windows", target_arch = "x86_64"))}))
+    Ok(json!({"root":root, "packages":groups, "active":active,
+        "platform": format!("{} · {}",std::env::consts::OS,std::env::consts::ARCH)}))
 }
 
 fn progress(stage: &'static str, received: u64) {
@@ -135,86 +153,119 @@ fn progress(stage: &'static str, received: u64) {
     }
 }
 
-async fn download(package: &Package, mut file: File) -> Result<File> {
+fn verify(package: &Package, bytes: u64, digest: Sha256) -> Result<()> {
+    if bytes != package.bytes || format!("{:x}", digest.finalize()) != package.sha256 {
+        return Err("下載檔案長度或 SHA-256 不符，已中止安裝。".into());
+    }
+    Ok(())
+}
+
+// Ask Windows Attachment Services to apply the user's Internet download policy.
+// Only the archive is submitted for inspection. Nothing from it is executed.
+#[cfg(windows)]
+fn inspect_download(path: &Path, source: &str) -> Result<()> {
+    use windows::{core::HSTRING, Win32::{System::Com::*, UI::Shell::{AttachmentServices, IAttachmentExecute}}};
+    fn inspect(path: &Path, source: &str) -> windows::core::Result<()> {
+        // A dedicated worker thread owns this COM apartment and all its COM references.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let result = (|| {
+                let service: IAttachmentExecute = CoCreateInstance(&AttachmentServices, None, CLSCTX_INPROC_SERVER)?;
+                service.SetLocalPath(&HSTRING::from(path.as_os_str()))?;
+                service.SetSource(&HSTRING::from(source))?;
+                service.Save()
+            })();
+            CoUninitialize();
+            result
+        }
+    }
+    std::thread::scope(|scope| scope.spawn(|| inspect(path, source)).join())
+        .map_err(|_| "Windows 附件檢查無法完成。")?
+        .map_err(|e| format!("Windows 無法核准這份下載，請檢查防毒通知。{e}"))
+}
+
+async fn download(package: &Package, path: &Path) -> Result<()> {
+    let mut file = File::create_new(path).map_err(io_error)?;
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(900))
         .user_agent("Quantum-Algorithm-Desktop")
         .https_only(true)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut response = client.get(package.url).send().await
+        .build().map_err(|e| e.to_string())?;
+    let mut response = client.get(&package.url).send().await
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("無法下載 {}：{e}", package.version))?;
     let mut received = 0;
     let mut digest = Sha256::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "下載中斷，請重試。")? {
         received += chunk.len() as u64;
-        if received > package.bytes {
-            return Err("下載檔案超出預期大小。".into());
-        }
+        if received > package.bytes { return Err("下載檔案超出預期大小。".into()); }
         file.write_all(&chunk).map_err(io_error)?;
         digest.update(&chunk);
         progress("下載中", received);
     }
-    verify(package, received, digest)?;
-    Ok(file)
+    verify(package, received, digest)
 }
-
-fn verify(package: &Package, bytes: u64, digest: Sha256) -> Result<()> {
-    if bytes != package.bytes || format!("{:x}", digest.finalize()) != package.sha256 {
-        return Err("下載檔案不完整或 SHA-256 驗證失敗，請重新安裝。".into());
-    }
-    Ok(())
-}
-
-fn unpack(package: &Package, file: File, temp: &Path, dest: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("無法讀取 ZIP：{e}"))?;
+fn unpack(package: &Package, mut file: File, temp: &Path, dest: &Path) -> Result<()> {
+    use std::io::Seek;
+    let mut digest = Sha256::new();
+    let bytes = std::io::copy(&mut file, &mut digest).map_err(io_error)?;
+    verify(package, bytes, digest)?;
+    file.rewind().map_err(io_error)?;
     let extracted = temp.join("files");
-    archive.extract(&extracted).map_err(|e| format!("無法解壓縮：{e}"))?;
-    let home = if package.language == "Python" { extracted } else { extracted.join(package.folder) };
-    if !package.ready(&home) {
-        return Err(format!("{} 缺少必要檔案，請重新安裝。", package.version));
+    if package.url.ends_with(".zip") {
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("無法讀取 ZIP：{e}"))?;
+        archive.extract(&extracted).map_err(|e| format!("無法解壓縮：{e}"))?;
+    } else {
+        #[cfg(unix)]
+        tar::Archive::new(flate2::read::GzDecoder::new(file)).unpack(&extracted).map_err(io_error)?;
+        #[cfg(not(unix))]
+        return Err("這個平台不支援此封裝格式。".into());
     }
-    // Only make this version visible once the complete archive is verified and extracted.
+    let mut home = extracted;
+    if !package.ready(&home) {
+        let entries = fs::read_dir(&home).map_err(io_error)?;
+        home = entries.flatten().map(|e| e.path()).find(|dir| dir.is_dir() && package.ready(dir))
+            .ok_or_else(|| format!("{} 缺少必要檔案，請查看防毒紀錄與下載來源。", package.version))?;
+    }
     fs::rename(home, dest).map_err(io_error)
 }
 
 async fn install(package: &'static Package, root: PathBuf) -> Result<()> {
-    let dest = root.join(package.folder);
-    if package.ready(&dest) {
-        return Ok(());
+    let dest = root.join(&package.folder);
+    if !package.ready(&dest) {
+        if dest.exists() {
+            return Err(format!("工具鏈不完整，請檢查防毒紀錄與資料夾 {}", dest.display()));
+        }
+        fs::create_dir_all(&root).map_err(io_error)?;
+        let temp = tempfile::tempdir_in(&root).map_err(io_error)?;
+        let archive = temp.path().join(package.url.rsplit('/').next().unwrap());
+        download(package, &archive).await?;
+        progress("系統檢查與解壓縮", package.bytes);
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(windows)]
+            inspect_download(&archive, &package.url)?;
+            let file = File::open(&archive).map_err(io_error)?;
+            unpack(package, file, temp.path(), &dest)
+        }).await.map_err(|e| e.to_string())??;
     }
-    if dest.exists() {
-        return Err(format!("已有不完整的工具鏈，請先移走 {} 再試一次。", dest.display()));
-    }
-    fs::create_dir_all(&root).map_err(io_error)?;
-    let temp = tempfile::tempdir_in(&root).map_err(io_error)?;
-    let archive = tempfile::tempfile_in(temp.path()).map_err(io_error)?;
-    let file = download(package, archive).await?;
-    progress("校驗完成，正在解壓縮", package.bytes);
-    tauri::async_runtime::spawn_blocking(move || unpack(package, file, temp.path(), &dest))
-        .await.map_err(|e| e.to_string())?
+    crate::write_atomic(&selection_path(&root, &package.language), &package.folder)
 }
 
 #[tauri::command]
-pub async fn install_toolchain(language: String) -> Result<()> {
-    if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        return Err("目前自動安裝支援 Windows x64。".into());
-    }
-    let package = PACKAGES.iter().copied().find(|p| p.language == language)
-        .ok_or("無此工具鏈。")?;
+pub async fn install_toolchain(id: String) -> Result<()> {
+    let package = PACKAGES.iter().find(|p| p.folder == id).ok_or("這個版本不支援目前平台。")?;
     let root = root()?;
     {
         let mut active = ACTIVE.lock().unwrap();
         if active.is_some() {
             return Err("另一個工具鏈正在安裝中。".into());
         }
-        *active = Some(Progress { language, received: 0, stage: "準備下載" });
+        *active = Some(Progress { language: package.language.clone(), received: 0, stage:"準備中" });
     }
     let result = install(package, root).await;
     *ACTIVE.lock().unwrap() = None;
-    result
+    result.map_err(|e| format!("{} 安裝失敗。{e} 若防毒軟體已隔離檔案，請先查看該次通知。", package.version))
 }
 
 #[cfg(test)]
@@ -222,39 +273,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_and_portable_paths_are_relative_to_the_binary() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("app.exe");
-        assert_eq!(install_dir(&exe).unwrap(), dir.path().join(".toolchains"));
-        fs::create_dir(dir.path().join("src-tauri")).unwrap();
-        fs::write(dir.path().join("src-tauri/tauri.conf.json"), "{}").unwrap();
-        fs::write(dir.path().join("package.json"), "{}").unwrap();
-        let built = dir.path().join("release/dev/app.exe");
-        fs::create_dir_all(built.parent().unwrap()).unwrap();
-        assert_eq!(install_dir(&built).unwrap(), dir.path().join(".toolchains"));
-        assert!(!dir.path().join(".toolchains").exists());
+    fn catalog_has_per_platform_versions_and_pinned_archives() {
+        let all: Vec<Package> = serde_json::from_str(include_str!("../toolchains.json")).unwrap();
+        for os in ["windows","macos","linux"] {
+            for arch in ["x86_64","aarch64"] {
+                for language in ["C++","Python","Java"] {
+                    let packages: Vec<_> = all.iter().filter(|p| p.language == language && p.os == os && p.arch == arch).collect();
+                    assert!(!packages.is_empty());
+                    if language == "C++" && (os == "linux" || (os == "windows" && arch == "x86_64")) {
+                        assert_eq!(packages[0].program, "g++");
+                    }
+                    for p in packages {
+                        assert!(p.url.starts_with("https://"));
+                        assert_eq!(p.url.ends_with(".zip"), os == "windows");
+                        assert_eq!(p.sha256.len(),64);
+                        assert!(p.bytes > 0 && !p.folder.contains(['/', '\\']));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
-    fn incorrect_size_or_digest_fails_verification() {
-        assert!(verify(&CPP, CPP.bytes - 1, Sha256::new()).is_err());
-        assert!(verify(&CPP, CPP.bytes, Sha256::new()).is_err());
+    fn portable_and_dev_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(".toolchains");
+        assert_eq!(install_dir(&dir.path().join("app.exe")).unwrap(), target);
+        assert_eq!(install_dir(&dir.path().join("Test.app/Contents/MacOS/app")).unwrap(), target);
+        fs::create_dir(dir.path().join("src-tauri")).unwrap();
+        fs::write(dir.path().join("src-tauri/tauri.conf.json"), "{}").unwrap();
+        fs::write(dir.path().join("package.json"), "{}").unwrap();
+        assert_eq!(install_dir(&dir.path().join("release/dev/app.exe")).unwrap(), target);
+        assert!(!target.exists());
     }
 
     #[test]
     fn invalid_archive_is_not_published() {
+        let p = &PACKAGES[0];
+        assert!(verify(p, p.bytes, Sha256::new()).is_err());
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join(PYTHON.folder);
+        let dest = dir.path().join(&p.folder);
         let file = tempfile::tempfile_in(dir.path()).unwrap();
-        assert!(unpack(&PYTHON, file, dir.path(), &dest).is_err());
+        assert!(unpack(p, file, dir.path(), &dest).is_err());
         assert!(!dest.exists());
     }
 
     #[test]
-    #[ignore = "downloads the Windows x64 Python distribution into a temporary directory"]
+    #[ignore = "downloads Python into a temporary directory"]
     fn download_and_verify_python() {
         let dir = tempfile::tempdir().unwrap();
-        tauri::async_runtime::block_on(install(&PYTHON, dir.path().to_owned())).unwrap();
-        assert!(PYTHON.local(dir.path()).is_some());
+        let p = PACKAGES.iter().find(|p| p.language == "Python").unwrap();
+        tauri::async_runtime::block_on(install(p, dir.path().to_owned())).unwrap();
+        assert_eq!(selected(dir.path(), "Python").unwrap().folder, p.folder);
     }
 }
