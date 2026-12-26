@@ -101,15 +101,6 @@ details button { margin-top: 8px; }
 .problem-search-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .problem-search-fields > .field:first-child { flex: 1 1 240px; }
 
-.cpp-editor { position: relative; height: 230px; border: 1px solid currentColor; border-radius: 6px; overflow: hidden; }
-.cpp-editor pre, .cpp-editor textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 12px; box-sizing: border-box; font: 13px/1.55 monospace; white-space: pre; overflow: auto; tab-size: 4; border: 0; }
-.cpp-editor pre { pointer-events: none; }
-.cpp-editor textarea { resize: none; background: transparent; color: transparent; caret-color: CanvasText; }
-.cpp-editor textarea::selection { background: #8798c766; }
-.cpp-editor .keyword { color: #9276ef; }
-.cpp-editor .string { color: #4d9b6b; }
-.cpp-editor .number { color: #bd773a; }
-.cpp-editor .comment { color: #82889a; }
 .practice-graph { display: block; width: min(100%, 420px); margin: 0 auto; }
 .practice-graph circle { fill: Canvas; stroke: currentColor; }
 .practice-graph path, .practice-graph line { fill: none; stroke: currentColor; stroke-width: 1.5; }
@@ -122,13 +113,45 @@ details button { margin-top: 8px; }
 .practice-stack { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 .practice-stack .shortlist summary { cursor: pointer; font-weight: 700; }
 .practice-stack .shortlist .reason { margin-top: 8px; }
-.editor-region { display: grid; gap: 10px; min-width: 0; }
-.editor-region .cpp-editor { height: clamp(340px, 52vh, 680px); resize: vertical; }
-.editor-region > button, .editor-full > button { justify-self: start; }
+.workspace:has(.editor-full) .clock-bar { position: fixed; top: 10px; left: 16px; z-index: 16; margin: 0; padding: 0; border: 0; }
+.workspace:has(.editor-full) .clock-bar :is(label,[aria-pressed]) { display: none; }
+.workspace:has(.editor-full) .editor-bar { padding-left: 277px; }
+@media(max-width: 960px) { .workspace:has(.editor-full) .editor-bar { padding: 46px 0 0; } }
+.clock-bar { margin: 12px 0; padding: 9px; border-block: 1px solid var(--border); }
+.clock-bar strong { color: var(--accent); font: 700 1.45rem Consolas,monospace; }
+.clock-bar input { width: 74px; }
+.clock-bar button { min-height: 34px; padding: 5px 9px; }
+.clock-bar [role=alert] { color: #ffb7b9; }
+.practice-tools { grid-template-columns: minmax(0,1fr); }
+.judge-layout { display: grid; grid-template-columns: var(--practice-width,43%) 14px minmax(0,1fr); min-width: 0; }
+.official-problem { overflow: auto; max-height: calc(var(--practice-height,410px) + 115px); padding-right: 10px; overflow-wrap: anywhere; }
+.official-problem .markdown { margin-top: 12px; }
+.official-problem img { max-width: 100%; }
+.resize-bar { cursor: row-resize; touch-action: none; user-select: none; display: grid; place-items: center; height: 14px; }
+.resize-bar::after { content:""; display: block; background: var(--border); border-radius: 6px; width: 64px; height: 5px; }
+.resize-bar:is(:hover,:focus,:active)::after { background: var(--accent); }
+.resize-width { cursor: col-resize; height: auto; }
+.resize-width::after { width: 5px; height: 64px; }
+.editor-region { display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 8px; min-width: 0; }
 .editor-full { position: fixed; inset: 0; z-index: 15; background: var(--bg); padding: 18px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
-.editor-full .cpp-editor { flex: 1 0 55vh; }
-.editor-full > button { align-self: start; }
-.editor-full > .code-block { max-height: 30vh; overflow: auto; }
+.editor-bar button { margin-left: auto; }
+.editor-sizer { min-width: 0; }
+.editor-full .editor-sizer { flex: 1 0 55vh; }
+.editor-full .code-pane { height: 100%; }
+.code-pane { height: var(--practice-height,410px); border: 1px solid var(--border); border-radius: 8px; }
+.code-pane .cm-editor { height: 100%; font-size: 15px; border-radius: inherit; }
+.code-pane .cm-scroller { font-family: Consolas,monospace; line-height: 1.6; overflow: auto; }
+.code-pane .cm-content { padding: 9px 0; }
+.code-pane .cm-editor.cm-focused { outline: 1px solid var(--accent); }
+.code-pane .cm-tooltip { z-index: 20; }
+.editor-region pre,.editor-full pre { max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: #10171b; }
+.editor-region details,.editor-full details { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.editor-region summary,.editor-full summary { cursor: pointer; }
+@media(max-width: 1040px) {
+  .judge-layout { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  .resize-width { display:none; }
+  .official-problem { max-height: 45vh; }
+}
 .template-library { display: grid; gap: 8px; margin-top: 28px; min-width: 0; }
 .template-library > input { width: 100%; }
 .template-language { font-size: .9rem; color: var(--muted); }

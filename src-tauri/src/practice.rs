@@ -23,6 +23,7 @@ fn capture(
 ) -> Result<(bool, bool, String, String)> {
     let stdout = tempfile::tempfile().map_err(crate::io_error)?;
     let stderr = tempfile::tempfile().map_err(crate::io_error)?;
+    hide_console(&mut command);
     let mut child = command
         .current_dir(dir)
         .stdout(stdout.try_clone().map_err(crate::io_error)?)
@@ -32,7 +33,8 @@ fn capture(
     let start = Instant::now();
     let (success, timeout) = loop {
         if let Some(status) = child.try_wait().map_err(crate::io_error)? {
-            break (status.success(), false);
+            let large = stdout.metadata().map_err(crate::io_error)?.len() > 128_000 || stderr.metadata().map_err(crate::io_error)?.len() > 128_000;
+            break (status.success() && !large, large);
         }
         if start.elapsed() >= Duration::from_secs(seconds)
             || stdout.metadata().map_err(crate::io_error)?.len() > 128_000
@@ -56,8 +58,113 @@ fn capture(
     Ok((success, timeout, read(stdout)?, read(stderr)?))
 }
 
+fn java_command(name: &str) -> Command {
+    if let Some(home) = std::env::var_os("JAVA_HOME") {
+        let tool = std::path::PathBuf::from(home).join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if tool.is_file() { return Command::new(tool); }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let tool = exe.with_file_name("jdk").join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if tool.is_file() {
+            return Command::new(tool);
+        }
+    }
+    Command::new(name)
+}
+
+fn java_class(code: &str) -> Result<String> {
+    let words: Vec<_> = code.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    // Judge submissions generally have a single public class or a package-private Main.
+    let public = words.windows(3).find(|w| w[0] == "public" && w[1] == "class").map(|w| w[2]);
+    let name = public.or_else(|| words.windows(2).find(|w| w[0]=="class" && w[1]=="Main").map(|w| w[1]))
+        .or_else(|| words.windows(2).find(|w| w[0]=="class").map(|w| w[1])).unwrap_or("Main");
+    if name.len() > 120 {
+        return Err("Java 類別名稱過長。".into());
+    }
+    Ok(name.into())
+}
+
+fn python() -> Command {
+    let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
+    cmd.args(["-I", "-X", "utf8"]);
+    cmd
+}
+
+enum Program {
+    Python,
+    Java(String),
+    Cpp,
+}
+
+impl Program {
+    fn prepare(language: &str, code: &str, path: &std::path::Path, execute: bool) -> Result<(Self, Command)> {
+        match language {
+            "Python" | "Python3" => {
+                fs::write(path.join("main.py"), code).map_err(crate::io_error)?;
+                let mut check = python();
+                check.args(["-m", "py_compile", "main.py"]);
+                Ok((Self::Python, check))
+            }
+            "Java" => {
+                let name = java_class(code)?;
+                let source = format!("{name}.java");
+                fs::write(path.join(&source), code).map_err(crate::io_error)?;
+                let mut check = java_command("javac");
+                check.args(["-encoding", "UTF-8", "-proc:none", "-classpath", ".", &source]);
+                Ok((Self::Java(name), check))
+            }
+            "C++" => {
+                fs::write(path.join("main.cpp"), code).map_err(crate::io_error)?;
+                let compiler = ["clang++", "g++"].into_iter().find(|name| {
+                    let mut probe = Command::new(name);
+                    hide_console(&mut probe);
+                    probe.arg("--version").stdout(Stdio::null()).stderr(Stdio::null())
+                        .status().is_ok_and(|s| s.success())
+                }).ok_or("請安裝 clang++ 或 g++ 並加入 PATH。")?;
+                let mut check = Command::new(compiler);
+                check.args(["-std=c++20", "-Wall", "-Wextra", "-pedantic", "main.cpp"]);
+                if execute {
+                    check.args(["-o", "solution"]);
+                } else {
+                    check.arg("-fsyntax-only");
+                }
+                Ok((Self::Cpp, check))
+            }
+            _ => Err("本機執行支援 C++、Python 3 和 Java。".into()),
+        }
+    }
+
+    fn run(&self, path: &std::path::Path) -> Command {
+        match self {
+            Self::Python => {
+                let mut run = python();
+                run.arg("main.py");
+                run
+            }
+            Self::Java(name) => {
+                let mut run = java_command("java");
+                run.args(["-Dfile.encoding=UTF-8", "-cp", ".", name]);
+                run
+            }
+            Self::Cpp => Command::new(path.join(format!("solution{}", std::env::consts::EXE_SUFFIX))),
+        }
+    }
+}
+
+fn hide_console(_cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        _cmd.creation_flags(0x08000000);
+    }
+}
+
 #[tauri::command]
-pub async fn cpp_check(code: String, cases: Option<Vec<Case>>) -> Result<Value> {
+pub async fn check_solution(language: String, code: String, cases: Option<Vec<Case>>) -> Result<Value> {
     if code.len() > 72_000
         || cases.as_ref().is_some_and(|rows| {
             rows.len() > 12
@@ -75,37 +182,14 @@ pub async fn cpp_check(code: String, cases: Option<Vec<Case>>) -> Result<Value> 
     tauri::async_runtime::spawn_blocking(move || {
         let dir = tempfile::tempdir().map_err(crate::io_error)?;
         let path = dir.path();
-        fs::write(path.join("main.cpp"), code).map_err(crate::io_error)?;
-        let compiler = ["clang++", "g++"]
-            .into_iter()
-            .find(|name| {
-                Command::new(name)
-                    .arg("--version")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-            })
-            .ok_or("找不到 clang++ 或 g++。請安裝 C++ 工具鏈並加入 PATH。")?;
-        let mut compile = Command::new(compiler);
-        compile.stdin(Stdio::null()).args([
-            "-std=c++20",
-            "-Wall",
-            "-Wextra",
-            "-pedantic",
-            "main.cpp",
-        ]);
-        let binary = if cfg!(windows) {
-            "solution.exe"
-        } else {
-            "solution"
+        let (program, mut compile) = Program::prepare(&language, &code, path, cases.is_some())?;
+        compile.stdin(Stdio::null());
+        let help = match program {
+            Program::Java(_) => "請安裝 JDK 17，並設定 JAVA_HOME 或將 javac 和 java 加入 PATH。",
+            Program::Python => "請安裝 Python 3，並將直譯器加入 PATH。",
+            Program::Cpp => "請安裝 clang++ 或 g++ 並加入 PATH。",
         };
-        if cases.is_some() {
-            compile.args(["-o", binary]);
-        } else {
-            compile.arg("-fsyntax-only");
-        }
-        let (ok, limited, out, err) = capture(compile, path, 25)?;
+        let (ok, limited, out, err) = capture(compile, path, 25).map_err(|e| format!("{e} {help}"))?;
         let diagnostics = if limited {
             format!("編譯超過時間或輸出上限。\n{err}{out}")
         } else {
@@ -116,7 +200,7 @@ pub async fn cpp_check(code: String, cases: Option<Vec<Case>>) -> Result<Value> 
             for case in cases.unwrap_or_default() {
                 let input = path.join("input");
                 fs::write(&input, case.input).map_err(crate::io_error)?;
-                let mut run = Command::new(path.join(binary));
+                let mut run = program.run(path);
                 run.stdin(fs::File::open(input).map_err(crate::io_error)?);
                 let (passed, limited, output, stderr) = capture(run, path, 2)?;
                 let status = if limited {
@@ -176,24 +260,7 @@ fn pre_blocks(html: &str) -> impl Iterator<Item = String> + '_ {
     })
 }
 
-fn sample_cases(html: &str, codeforces: bool) -> Vec<Value> {
-    if codeforces {
-        return html
-            .split("class=\"sample-test\"")
-            .skip(1)
-            .flat_map(|block| {
-                block
-                    .split("class=\"note\"")
-                    .next()
-                    .into_iter()
-                    .flat_map(pre_blocks)
-            })
-            .collect::<Vec<_>>()
-            .chunks_exact(2)
-            .take(12)
-            .map(|pair| json!({"input":pair[0],"expected":pair[1]}))
-            .collect();
-    }
+fn sample_cases(html: &str) -> Vec<Value> {
     pre_blocks(html)
         .filter_map(|block| {
             let (_, input) = block
@@ -279,21 +346,42 @@ fn mirror_content(html: &str, pid: &str) -> Option<(String, Vec<Value>)> {
         .take(12)
         .filter_map(|row| Some(json!({"input":row[0].as_str()?,"expected":row[1].as_str()?})))
         .collect();
-    Some((statement.chars().take(16000).collect(), samples))
+    Some((statement, samples))
+}
+
+fn parse_codeforces(html: &str) -> Option<(String, Vec<Value>)> {
+    let document = dom_query::Document::from(html);
+    let body = document.select(".problem-statement").first();
+    let mut cases = Vec::new();
+    for block in body.select(".sample-test").iter() {
+        // Scope each input/output pair to its own example block. Do not consume <pre> from notes.
+        let inputs = block.select(".input pre");
+        let outputs = block.select(".output pre");
+        for (input, output) in inputs.iter().zip(outputs.iter()) {
+            if cases.len() == 12 {
+                break;
+            }
+            let lines = input.select(".test-example-line");
+            let stdin = if lines.length() > 0 {
+                lines.iter().map(|line| line.text().to_string()).collect::<Vec<_>>().join("\n")
+            } else {
+                pre_text(&input.inner_html())
+            };
+            cases.push(json!({"input": stdin, "expected": pre_text(&output.inner_html())}));
+        }
+    }
+    body.select(".sample-tests, .sample-test, script, style, .copy-to-clipboard").remove();
+    let statement = body.formatted_text().replace("$$$", "$");
+    if statement.trim().is_empty() {
+        return None;
+    }
+    Some((statement, cases))
 }
 
 async fn codeforces_content(id: &str, url: &str) -> Result<(String, Vec<Value>)> {
     if let Ok(html) = problem_page(url).await {
-        if let Some((_, raw)) = html
-            .split_once("class=\"problem-statement\"")
-            .and_then(|(_, block)| block.split_once('>'))
-        {
-            let raw = raw.split_once("</form>").map_or(raw, |(before, _)| before);
-            let statement: String = pre_text(raw).chars().take(16000).collect();
-            let samples = sample_cases(raw, true);
-            if !statement.is_empty() && !samples.is_empty() {
-                return Ok((statement, samples));
-            }
+        if let Some(content) = parse_codeforces(&html) {
+            return Ok(content);
         }
     }
     let (contest, index) = id
@@ -345,40 +433,60 @@ pub async fn problem_statement(problem: &crate::Problem) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn import_samples(app: State<'_, App>, id: String) -> Result<Vec<Value>> {
+pub async fn practice_content(app: State<'_, App>, id: String) -> Result<Value> {
     let problem = app.problem(&id)?;
     if problem.platform == "cf" {
         let (id, _, url) = crate::problem_link(&problem.url).ok_or("不支援的題目網址。")?;
-        let (_, samples) = codeforces_content(&id, &url).await?;
-        if samples.is_empty() {
-            return Err("這道題沒有可匯入的範例。".into());
-        }
-        return Ok(samples);
+        let (statement, samples) = codeforces_content(&id, &url).await?;
+        return Ok(json!({"statement":statement,"cases":samples}));
     }
     let html = problem_page(&problem.url).await?;
-    let mut cases = sample_cases(&html, false);
+    let mut cases = sample_cases(&html);
     if cases.is_empty() && problem.platform == "lc" {
         let decoded = html
             .replace("\\u003c", "<")
             .replace("\\u003e", ">")
             .replace("\\n", "\n")
             .replace("\\\"", "\"");
-        cases = sample_cases(&decoded, false);
+        cases = sample_cases(&decoded);
     }
     if cases.is_empty() {
         return Err("找不到可匯入的範例，可手動輸入。".into());
     }
-    Ok(cases)
+    Ok(json!({"statement":"","cases":cases}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "requires Python 3 and JDK on the local machine"]
+    fn python_and_java_judge() {
+        for (language, code) in [
+            ("Python3", "print(int(input()) * 2)"),
+            ("Java", "public class Main { public static void main(String[] a) { System.out.println(new java.util.Scanner(System.in).nextInt()*2); }}"),
+        ] {
+            let cases = vec![
+                Case { input:"21\n".into(), expected:Some("42".into()) },
+                Case { input:"3\n".into(), expected:Some("7".into()) },
+                Case { input:"4\n".into(), expected:None },
+            ];
+            let result = tauri::async_runtime::block_on(check_solution(language.into(),code.into(),Some(cases))).unwrap();
+            assert_eq!(result["ok"],true,"{result}");
+            assert_eq!(result["results"][0]["status"],"通過","{result}");
+            assert_eq!(result["results"][1]["status"],"輸出不符");
+            assert_eq!(result["results"][2]["output"].as_str().unwrap().trim(),"8");
+            let invalid = tauri::async_runtime::block_on(check_solution(language.into(),"if !".into(),None)).unwrap();
+            assert_eq!(invalid["ok"],false);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires clang++ or g++"]
     fn compiles_and_compares_standard_io() {
-        let result = tauri::async_runtime::block_on(cpp_check(
+        let result = tauri::async_runtime::block_on(check_solution(
+            "C++".into(),
             "#include <iostream>\nint main() { int n; std::cin >> n; std::cout << n * 2; }".into(),
             Some(vec![
                 Case {
@@ -407,6 +515,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires network, Python 3 and JDK"]
+    fn judge_codeforces_samples() {
+        let (_, samples) = tauri::async_runtime::block_on(codeforces_content(
+            "cf:474/B", "https://codeforces.com/problemset/problem/474/B/",
+        )).unwrap();
+        assert!(!samples.is_empty());
+        for (lang, code) in [
+            ("Python3", r#"from itertools import accumulate
+from bisect import bisect_left
+it = iter(map(int, open(0).read().split()))
+a = list(accumulate(next(it) for _ in range(next(it))))
+for _ in range(next(it)):
+    print(1 + bisect_left(a, next(it)))"#),
+            ("Java", r#"import java.util.*;
+public class Worms {
+    public static void main(String[] args) {
+        Scanner in = new Scanner(System.in);
+        int[] a = new int[in.nextInt()];
+        for (int i=0; i<a.length; ++i) a[i] = in.nextInt() + (i==0 ? 0 : a[i-1]);
+        for (int m=in.nextInt(); m>0; m--) {
+            int i = Arrays.binarySearch(a, in.nextInt());
+            System.out.println(i < 0 ? -i : i+1);
+        }
+    }
+}"#),
+        ] {
+            let cases = serde_json::from_value(Value::Array(samples.clone())).unwrap();
+            let report = tauri::async_runtime::block_on(check_solution(lang.into(), code.into(), Some(cases))).unwrap();
+            assert_eq!(report["ok"], true, "{report}");
+            assert!(report["results"].as_array().unwrap().iter().all(|row| row["status"]=="通過"),"{report}");
+        }
+    }
+
+    #[test]
     #[ignore = "requires public problem-site network access"]
     fn reads_live_codeforces_statement_and_samples() {
         let (statement, cases) = tauri::async_runtime::block_on(codeforces_content(
@@ -420,14 +562,18 @@ mod tests {
 
     #[test]
     fn parses_samples_from_both_platforms() {
-        let cf = r#"<div class="sample-test"><pre><div>1 &lt; 2</div><div>3</div></pre><pre>yes</pre></div>"#;
-        assert_eq!(
-            sample_cases(cf, true),
-            vec![json!({"input":"1 < 2\n3","expected":"yes"})]
-        );
+        let cf = r#"<div class='problem-statement'><p>Print $$$x$$$.</p>
+        <div class="sample-test"><div class="input"><pre><div class="test-example-line odd">1 &lt; 2</div><div class="test-example-line even">3</div></pre></div>
+        <div class="output"><pre>yes</pre></div>
+        <div class="input"><pre>4<br/>5</pre></div><div class="output"><pre>no</pre></div></div>
+        <div class="note"><pre>Extra explanation</pre></div></div>"#;
+        let (statement, cases) = parse_codeforces(cf).unwrap();
+        assert!(statement.contains("Print $x$.") && statement.contains("Extra explanation"));
+        assert!(!statement.contains("yes"));
+        assert_eq!(cases, vec![json!({"input":"1 < 2\n3","expected":"yes"}),json!({"input":"4\n5","expected":"no"})]);
         let lc = "<pre><strong>Input:</strong> a = [1,2]\n<strong>Output:</strong> 2\nExplanation: text</pre>";
         assert_eq!(
-            sample_cases(lc, false),
+            sample_cases(lc),
             vec![json!({"input":"a = [1,2]","expected":"2"})]
         );
     }

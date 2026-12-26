@@ -1,0 +1,138 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { basicSetup } from "codemirror";
+import { EditorView, keymap } from "@codemirror/view";
+import { EditorState, Prec } from "@codemirror/state";
+import { indentLess, indentMore, insertTab } from "@codemirror/commands";
+import { indentUnit } from "@codemirror/language";
+import { acceptCompletion, completionStatus, startCompletion } from "@codemirror/autocomplete";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { ResizeBar } from "./practice-controls";
+import { languageTools } from "./language-tools";
+import type { TestCase } from "./practice";
+
+type Check = { ok: boolean; diagnostics: string; results: { status: string; output: string; stderr: string }[] };
+type Props = {
+  code: string; change: (value: string) => void; cases: TestCase[];
+  language: string; changeLanguage: (value: string) => void; languages: string[];
+};
+const runnable = ["C++", "Python", "Python3", "Java"];
+
+function CodePane({ language, code, change }: Pick<Props, "language" | "code" | "change">) {
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView>();
+  const [warning, setWarning] = useState("");
+  useEffect(() => {
+    const editor = new EditorView({
+      parent: host.current!,
+      doc: code,
+      extensions: [
+        EditorView.cspNonce.of(document.querySelector<HTMLStyleElement>("#editor-theme")?.nonce ?? ""),
+        basicSetup, oneDark, languageTools(language), EditorState.tabSize.of(4), indentUnit.of("    "),
+        EditorView.contentAttributes.of({ "aria-label": language + " 程式碼", spellcheck: "false" }),
+        Prec.highest(keymap.of([
+          { key: "Tab", run: v => {
+            if (completionStatus(v.state) === "active" && acceptCompletion(v)) return true;
+            if (!v.state.selection.main.empty) return indentMore(v);
+            if (!language.startsWith("Python")) return insertTab(v);
+            v.dispatch(v.state.replaceSelection("    "));
+            return true;
+          }, preventDefault: true },
+          { key: "Shift-Tab", run: indentLess, preventDefault: true },
+          { key: "Ctrl-Space", run: startCompletion },
+        ])),
+        EditorState.changeFilter.of(tr => {
+          if (tr.docChanged && tr.newDoc.length > 18000) {
+            setWarning("程式碼上限為 18,000 字，請縮短後再貼上。");
+            return false;
+          }
+          return true;
+        }),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged) {
+            setWarning("");
+            change(update.state.doc.toString());
+          }
+        }),
+      ],
+    });
+    view.current = editor;
+    return () => editor.destroy();
+  }, [language, change]);
+  useEffect(() => {
+    const editor = view.current;
+    if (editor && editor.state.doc.toString() !== code) {
+      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: code } });
+    }
+  }, [code]);
+  return <><div className="code-pane" ref={host}/>{warning && <p role="alert">{warning}</p>}</>;
+}
+
+export function PracticeEditor({ code, change, cases, language, changeLanguage, languages }: Props) {
+  const [full, setFull] = useState(false);
+  const [report, setReport] = useState<Check>();
+  const [failure, setFailure] = useState("");
+  const [running, setRunning] = useState(false);
+  const [lint, setLint] = useState("");
+  const revision = useRef(0);
+  const executable = runnable.includes(language);
+  useEffect(() => {
+    revision.current++;
+    setReport(undefined);
+    setFailure("");
+  }, [code, language, cases]);
+  useEffect(() => {
+    let current = true;
+    setLint("");
+    if (language !== "C++" || !code.trim() || running || report) return;
+    const timeout = window.setTimeout(() => {
+      invoke<Check>("check_solution", { language, code }).then(
+        result => { if (current) setLint(result.diagnostics); },
+        error => { if (current) setLint(String(error)); },
+      );
+    }, 850);
+    return () => { current = false; window.clearTimeout(timeout); };
+  }, [language, code, running, report]);
+  async function run(tests?: TestCase[]) {
+    const request = revision.current;
+    setRunning(true);
+    setReport(undefined);
+    setFailure("");
+    try {
+      const result = await invoke<Check>("check_solution", { language, code, cases: tests });
+      if (request === revision.current) setReport(result);
+    } catch (error) {
+      if (request === revision.current) setFailure(String(error));
+    } finally { setRunning(false); }
+  }
+  return <section className={full ? "editor-full" : "editor-region"} onKeyDown={e => {
+    if (e.key === "Escape" && !e.defaultPrevented) setFull(false);
+  }}>
+    <div className="row editor-bar">
+      <select aria-label="編輯器語言" value={language} onChange={e => changeLanguage(e.target.value)}>
+        {languages.map(name => <option key={name}>{name}</option>)}
+      </select>
+      <small>Tab 縮排 · Ctrl+Space 補全</small>
+      <button type="button" onClick={() => setFull(v => !v)}>{full ? "離開全螢幕" : "全螢幕"}</button>
+    </div>
+    <div className="editor-sizer"><CodePane code={code} change={change} language={language}/>
+      {!full && <ResizeBar axis="height"/>}
+    </div>
+    {executable ? <div className="row">
+      <button disabled={running || !code.trim()} onClick={() => run()}>{language.startsWith("Python") ? "檢查語法" : "編譯"}</button>
+      <button className="primary judge-run" disabled={running || !code.trim()} onClick={() => run(cases.length ? cases : [{ input: "", expected: null }])}>
+        {running ? "執行中…" : cases.length ? "執行全部測資（" + cases.length + "）" : "執行程式"}
+      </button>
+      <small>本機執行 · 每組限時 2 秒 · 請只執行可信任的程式碼</small>
+    </div> : <small>本機執行支援 C++、Python 3 和 Java。</small>}
+    {(failure || report?.diagnostics || lint) && <pre className="code-block">{failure || report?.diagnostics || lint}</pre>}
+    {report && <div role="status">{!report.ok ? "編譯失敗" : !report.results.length ? "檢查成功" :
+      report.results.filter(r => r.status === "通過").length + " 組通過，共 " + report.results.length + " 組"}</div>}
+    {report?.results.map((test, i) => <details key={i} open={test.status !== "通過"}>
+      <summary>測資 {i + 1} · {test.status}</summary>
+      {cases[i]?.expected != null && <><small>預期輸出</small><pre className="code-block">{cases[i].expected}</pre></>}
+      <small>實際輸出</small><pre className="code-block">{test.output || "（無輸出）"}</pre>
+      {test.stderr && <pre className="code-block">{test.stderr}</pre>}
+    </details>)}
+  </section>;
+}

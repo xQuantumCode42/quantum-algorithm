@@ -1,10 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
-
 export type TestCase = { input: string; expected: string | null };
 export type GraphFormat = "edges" | "counted" | "matrix" | "adjacency";
 type Edge = [string, string, string?];
-type Check = { ok: boolean; diagnostics: string; results: { status: string; output: string; stderr: string }[] };
 
 function parseGraph(text: string, format: GraphFormat) {
   const rows = text.trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -88,70 +84,4 @@ export function Graph({ text, format = "edges", directed = true }: { text: strin
       })}
     </svg>;
   } catch (error) { return <p role="status">{String(error).replace(/^Error: /, "")}</p>; }
-}
-
-const cppTokens = /(\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|^\s*#[^\n]*|\b(?:alignas|auto|bool|break|case|char|class|const|constexpr|continue|double|else|enum|false|float|for|if|int|long|namespace|nullptr|private|public|return|short|signed|size_t|static|struct|switch|template|true|typename|unsigned|using|void|while)\b|\b\d+(?:\.\d+)?\b)/gm;
-function highlighted(code: string): ReactNode {
-  return code.split(cppTokens).map((token, index) => {
-    if (index % 2 === 0) return token;
-    const kind = /^\//.test(token) ? "comment" : /^["']/.test(token) ? "string" : /^\d/.test(token) ? "number" : "keyword";
-    return <span key={index} className={kind}>{token}</span>;
-  });
-}
-
-export function CppEditor({ code, change, cases }: { code: string; change: (code: string) => void; cases: TestCase[] }) {
-  const preview = useRef<HTMLPreElement>(null);
-  const [lint, setLint] = useState("");
-  const [report, setReport] = useState<Check>();
-  const [runError, setRunError] = useState("");
-  const [running, setRunning] = useState(false);
-  useEffect(() => {
-    let current = true;
-    if (running || !code.trim()) { setLint(""); return; }
-    const timer = window.setTimeout(() => {
-      invoke<Check>("cpp_check", { code }).then(
-        check => { if (current) setLint(check.diagnostics); },
-        error => { if (current) setLint(String(error)); },
-      );
-    }, 650);
-    return () => { current = false; window.clearTimeout(timer); };
-  }, [code, running]);
-  const [full, setFull] = useState(false);
-  const editor = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (!full) return;
-    editor.current?.focus();
-    function escape(event: KeyboardEvent) {
-      if (event.key === "Escape") setFull(false);
-    }
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [full]);
-  return <section className={full ? "editor-full" : "editor-region"}>
-    <div className="row title-row"><h3>C++ 編輯器</h3>
-      <button type="button" onClick={() => setFull(value => !value)}>{full ? "離開全螢幕" : "全螢幕"}</button>
-    </div>
-    <div className="cpp-editor">
-      <pre ref={preview} aria-hidden="true">{highlighted(code)}{"\n"}</pre>
-      <textarea ref={editor} aria-label="C++ 程式碼" value={code} maxLength={18000} spellCheck={false} wrap="off"
-        onChange={e => { change(e.target.value); setReport(undefined); setRunError(""); }}
-        onScroll={e => {
-          if (!preview.current) return;
-          preview.current.scrollTop = e.currentTarget.scrollTop;
-          preview.current.scrollLeft = e.currentTarget.scrollLeft;
-        }}/>
-    </div>
-    <button type="button" disabled={running || !code.trim()} onClick={async () => {
-      setRunning(true);
-      setReport(undefined);
-      setRunError("");
-      try { setReport(await invoke<Check>("cpp_check", { code, cases })); }
-      catch (error) { setRunError(String(error)); }
-      finally { setRunning(false); }
-    }}>{running ? "執行中…" : cases.length ? "編譯並執行測資" : "編譯"}</button>
-    {(report?.diagnostics || lint || runError) && <pre className="code-block">{runError || report?.diagnostics || lint}</pre>}
-    {report && <p role="status">{report.ok ? "編譯成功" : "編譯失敗"}</p>}
-    {report?.results.map((test, i) => <details key={i} open><summary>測資 {i + 1} · {test.status}</summary>
-      <pre className="code-block">{test.output}{test.stderr && "\n" + test.stderr}</pre></details>)}
-  </section>;
 }
