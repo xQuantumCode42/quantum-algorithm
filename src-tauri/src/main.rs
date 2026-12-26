@@ -3,6 +3,7 @@
 mod chatgpt;
 mod judges;
 mod practice;
+mod translation;
 mod toolchains;
 mod history;
 mod difficulty;

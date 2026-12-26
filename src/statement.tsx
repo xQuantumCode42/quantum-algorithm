@@ -11,7 +11,7 @@ export type Details = {
   signature?: { name?: string; params?: {type:string; name:string}[]; return?: {type: string} };
 };
 
-type Fragment = { tag: string; children: Fragment[]; text?: string; index?: number; src?: string };
+type Fragment = { tag: string; children: Fragment[]; text?: string; index?: number; prefix?: string; literals?: string[]; src?: string };
 const safe = new Set("div p span h2 h3 h4 h5 h6 br ul ol li b strong em i sub sup pre code blockquote table thead tbody tr td th hr kbd var".split(" "));
 const formula = /(\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\])/g;
 
@@ -24,6 +24,16 @@ export function readStatement(source: string, html: boolean) {
       const index = /[a-zA-Z\u3400-\u9fff]{2}/.test(value) ? parts.push(value)-1 : undefined;
       return {tag:"text",text,index,children:[]};
     });
+  }
+  function markdown(line: string): Fragment {
+    const literals: string[] = [];
+    // The mirror sometimes repeats a trailing dollar after the last number of an arrow chain.
+    const source = line.replace(/(\$\s*→\s*\$\s*\d+)\s*\$(?=[.。]?\s*$)/u,"$1");
+    const prefix = source.match(/^\s*(?:#{1,6}|\d+\.|[-*+>])\s+/)?.[0] ?? "";
+    const value = source.slice(prefix.length).replace(/\x60[^\x60]+\x60|%I64d|%lld|\b(?:cin|cout)\b|[CС]\+\+|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g,
+      token => "⟦" + (literals.push(token)-1) + "⟧");
+    const index = /[a-zA-Z]{2}/.test(value) ? parts.push(value)-1 : undefined;
+    return {tag:"line",text:source,index,prefix,literals,children:[]};
   }
   function visit(node: Node): Fragment[] {
     if (node.nodeType === Node.TEXT_NODE) return inline(node.textContent ?? "");
@@ -58,7 +68,7 @@ export function readStatement(source: string, html: boolean) {
   } else {
     blocks = source.split(/(\x60\x60\x60[\s\S]*?\x60\x60\x60)/).filter(Boolean).flatMap((block,i):Fragment[] => {
       if (block.startsWith("\x60\x60\x60")) return [{tag:"pre",text:block.slice(3,-3),children:[]}];
-      return block.split(/\n{2,}/).map(p => ({tag:"markdown", children:inline(p)}));
+      return block.split(/\n{2,}/).map(p => ({tag:"markdown", children:p.split("\n").map(markdown)}));
     });
   }
   return {blocks,parts};
@@ -78,32 +88,45 @@ export function Statement({ content, connected, renderMarkdown }: Props) {
   const [zh,setZh] = useState(false);
   const [loading,setLoading] = useState(false);
   const [message,setMessage] = useState("");
+  const missing = translated?.filter(item => !item).length ?? 0;
   async function translate() {
-    if (translated) { setZh(!zh); return; }
+    const pending = parts.flatMap((_,i) => translated?.[i] ? [] : [i]);
     setMessage("");
     setLoading(true);
     try {
-      const items = await invoke<string[]>("translate_problem",{parts});
-      if (items.length !== parts.length) throw Error("譯文不完整，請重試。");
-      setTranslated(items);
+      const items = await invoke<string[]>("translate_problem",{parts:pending.map(i => parts[i])});
+      if (items.length !== pending.length) throw Error("無法對應譯文，請重試。");
+      const next = translated?.slice() ?? parts.map(() => "");
+      pending.forEach((index,i) => {
+        if (items[i]?.trim()) next[index] = items[i];
+      });
+      setTranslated(next);
       setZh(true);
     } catch(e) {setMessage(String(e));}
     finally {setLoading(false);}
   }
   function render(block: Fragment, key:number): ReactNode {
     const {tag,children,src,text,index} = block;
-    if (tag==="text") return zh && translated && index !== undefined ? text!.replace(text!.trim(),()=>translated[index]) : text;
+    if (tag==="text") return zh && index !== undefined && translated?.[index] ? text!.replace(text!.trim(),()=>translated[index]) : text;
+    if (tag==="line") {
+      const value = zh && index !== undefined && translated?.[index];
+      return value ? block.prefix! + value.replace(/⟦(\d+)⟧/g,(_,n) => block.literals![Number(n)]) : text;
+    }
     if (tag==="math") return math(text!,key);
     if (tag==="img") return <img key={key} src={src} alt={text} loading="lazy" referrerPolicy="no-referrer"/>;
-    if (tag==="markdown") return <div key={key}>{renderMarkdown(children.map((child,i)=>child.tag==="math" ? child.text : render(child,i)).join(""))}</div>;
+    if (tag==="markdown") return <div key={key}>{renderMarkdown(children.map(render).join("\n"))}</div>;
     if (tag==="br" || tag==="hr") return createElement(tag,{key});
     return createElement(tag,{key},text ?? children.map(render));
   }
   return <>
     <div className="row translation-bar">
-      <button type="button" disabled={loading || (!connected && !translated) || !parts.length} onClick={() => void translate()}>
+      <button type="button" disabled={loading || (!connected && !translated) || !parts.length} onClick={() => translated ? setZh(!zh) : void translate()}>
         {loading ? "翻譯中…" : zh ? "查看原文" : translated ? "查看繁中" : "翻譯成繁體中文"}
       </button>
+      {zh && missing > 0 && <>
+        <small role="status">有 {missing} 段保留原文</small>
+        <button type="button" disabled={!connected || loading} onClick={() => void translate()}>補譯缺漏段落</button>
+      </>}
       <small>{connected ? "ChatGPT 訂閱" : "請在設定連結 ChatGPT"}</small>
     </div>
     {message && <p role="alert" className="error">{message}</p>}
