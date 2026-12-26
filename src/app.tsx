@@ -8,6 +8,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { CppEditor, Graph, type GraphFormat, type TestCase } from "./practice";
+import { TemplateLibrary } from "./template-library";
 import "./style.css";
 
 type Page = "practice" | "notes" | "settings";
@@ -786,6 +787,7 @@ function App() {
           if (id === "notes") await refresh().catch(error);
           setPage(id);
         }}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav>
+      <TemplateLibrary/>
     </aside>
     <main><div ref={pageStatus} className="status" aria-live="polite">{feedback}</div>
       {content}</main>
