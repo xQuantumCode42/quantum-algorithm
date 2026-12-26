@@ -1,6 +1,6 @@
 import { Statement, type Details } from "./statement";
 import { Toolchains } from "./toolchains";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -146,6 +146,36 @@ function InterfaceZoom() {
   </div>;
 }
 
+// Keep the most recent complete exchanges together. The saved note retains the full log.
+const historyBudget = 48_000;
+
+function conversationHistory(exchanges: Exchange[]) {
+  let remaining = historyBudget;
+  let start = exchanges.length;
+  let shortened = false;
+  const turns: { role: "user" | "assistant"; text: string }[] = [];
+  while (start > 0) {
+    const { question, reply } = exchanges[start - 1];
+    if (!question?.trim() || !reply?.trim()) break;
+    const chars = Array.from(reply);
+    const length = question.length + chars.length;
+    if (length > remaining && turns.length) break;
+    let answer = reply;
+    if (length > remaining) {
+      // Even a single unusually long answer should still support a follow-up.
+      const marker = "\n〔中間部分因長度省略〕\n";
+      const side = Math.floor((remaining - question.length - marker.length) / 2);
+      if (side < 1) break;
+      answer = chars.slice(0, side).join("") + marker + chars.slice(-side).join("");
+      shortened = true;
+    }
+    turns.push({ role: "assistant", text: answer }, { role: "user", text: question });
+    start--;
+    remaining -= length;
+  }
+  return { history: turns.reverse(), count: exchanges.length - start, limited: shortened || start > 0 };
+}
+
 function App() {
   const [data, setData] = useState<AppState>();
   const [page, setPage] = useState<Page>("practice");
@@ -165,6 +195,7 @@ function App() {
   const [practiceLanguage, setPracticeLanguage] = useState("Python3");
   const [mode, setMode] = useState<Mode>("hint");
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
+  const conversation = useMemo(() => conversationHistory(exchanges), [exchanges]);
   const [question, setQuestion] = useState("");
   const [statement, setStatement] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -622,24 +653,24 @@ function App() {
   function coach(task: "chat" | "review" | "draft") {
     if (!problem) return;
     if (task === "draft" && observation.trim() && !window.confirm("用 AI 草稿取代目前的學習觀察？")) return;
+    const current = session.current;
     const waiting = task === "chat" ? "正在思考…" : task === "draft" ? "正在整理筆記…" : "教練正在回覆…";
     void run(waiting, async () => {
       const response = await payload<{ reply: string; source: string }>("coach", {
-        problem: problem.id, language: practiceLanguage, mode, task, statement, code, question, examples: cases.slice(0, 3).map(test => ({
+        problem: problem.id, language: practiceLanguage, mode, task, statement, code, question: task === "draft" ? "" : question,
+        examples: cases.slice(0, 3).map(test => ({
           input: test.input.slice(0, 1200), expected: test.expected?.slice(0, 1200) ?? null,
         })),
-        history: exchanges.slice(-3).flatMap(exchange => [
-          { role: "user", text: exchange.question.slice(0, 6000) },
-          { role: "assistant", text: exchange.reply.slice(0, 6000) },
-        ]),
+        history: conversation.history,
       });
+      if (session.current !== current) return;
       if (task === "draft") {
         setObservation(response.reply.slice(0, 6000));
         return;
       }
       const prompt = task === "review" ? ["請審閱已貼上的程式碼。", question.trim()].filter(Boolean).join("\n") : question.trim();
       setExchanges(previous => [...previous, { question: prompt, ...response }]);
-      setQuestion("");
+      setQuestion(value => value === question ? "" : value);
     }, task === "chat" ? "question" : "page");
   }
   function saveNote() {
@@ -839,8 +870,12 @@ function App() {
           </details>
         </section>
         <form className="section" onSubmit={e => { e.preventDefault(); coach("chat"); }}>
-          {data.ai.connected && <small>使用 ChatGPT 訂閱用量</small>}
-          <label className="field">問AI問題<textarea placeholder="例如：我的搜尋區間什麼時候應該停止？" rows={2}
+          {data.ai.connected && <small>使用 ChatGPT 訂閱用量
+            {conversation.count > 0 && (conversation.limited
+              ? " · 對話較長，帶入本題最近 " + conversation.count + " 輪，部分內容省略"
+              : " · 接續本題 " + conversation.count + " 輪對話")}
+          </small>}
+          <label className="field">問AI問題<textarea placeholder={data.ai.connected && exchanges.length ? "接著問，例如：剛才的提示可以用第一組範例說明嗎？" : "例如：我的搜尋區間什麼時候應該停止？"} rows={2}
             value={question} maxLength={6000} onChange={e => setQuestion(e.target.value)}/></label>
           <div className="row action-row">
             <button className="primary" disabled={!!busy || !question.trim()}>送出問題</button>
