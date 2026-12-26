@@ -136,6 +136,14 @@ impl Program {
                     }).ok_or("請到「設定 → 本機工具鏈」安裝 C++。")?;
                     Command::new(compiler)
                 };
+                // Search after the toolchain so libstdc++ keeps its native umbrella header.
+                if code.contains("bits/stdc++.h") {
+                    let includes = path.join("compat");
+                    fs::create_dir_all(includes.join("bits")).map_err(crate::io_error)?;
+                    fs::write(includes.join("bits/stdc++.h"), include_bytes!("cpp/bits/stdc++.h"))
+                        .map_err(crate::io_error)?;
+                    check.args(["-idirafter", "compat"]);
+                }
                 check.args(["-std=c++20", "-Wall", "-Wextra", "-pedantic", "main.cpp"]);
                 if execute {
                     check.args(["-o", "solution"]);
@@ -493,7 +501,15 @@ mod tests {
     fn compiles_and_compares_standard_io() {
         let result = tauri::async_runtime::block_on(check_solution(
             "C++".into(),
-            "#include <iostream>\nint main() { int n; std::cin >> n; std::cout << n * 2; }".into(),
+            r#"#include <bits/stdc++.h>
+using namespace std;
+int main() {
+    int n;
+    cin >> n;
+    vector<int> v{n, n};
+    sort(v.begin(), v.end());
+    cout << accumulate(v.begin(), v.end(), 0);
+}"#.into(),
             Some(vec![
                 Case {
                     input: "21".into(),
