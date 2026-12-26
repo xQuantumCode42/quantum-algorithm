@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import { Graph } from "./practice";
 import { builtInTemplates, templateLanguages, type Template, type TemplateLanguage } from "./templates";
@@ -115,7 +116,7 @@ export function TemplateLibrary() {
     <input aria-label="搜尋演算法模板" type="search" placeholder="搜尋模板" value={query} onChange={e => setQuery(e.target.value)}/>
     <div className="row template-actions">
       <button type="button" onClick={e => { trigger.current = e.currentTarget; create(); }}>新增</button>
-      <label className="template-import">匯入檔案<input type="file" accept=".cpp,.cc,.cxx,.py" onChange={async e => {
+      <label className="template-import">匯入檔案<input type="file" accept=".cpp,.cc,.cxx,.py,.java" onChange={async e => {
         const input = e.currentTarget;
         const file = input.files?.[0];
         input.value = "";
@@ -123,8 +124,8 @@ export function TemplateLibrary() {
         if (file.size > 180_000) { setMessage("模板檔不可超過 180 KB。"); return; }
         trigger.current = input;
         try {
-          const lang = /\.py$/i.test(file.name) ? "Python" : "C++";
-          create(file.name.replace(/\.(cpp|cc|cxx|py)$/i, ""), await file.text(), lang);
+          const lang = /\.py$/i.test(file.name) ? "Python" : /\.java$/i.test(file.name) ? "Java" : "C++";
+          create(file.name.replace(/\.(cpp|cc|cxx|py|java)$/i, ""), await file.text(), lang);
         } catch { setMessage("無法讀取模板檔。"); }
       }}/></label>
     </div>
@@ -142,7 +143,9 @@ export function TemplateLibrary() {
     </details>)}
     {!categories.length && <p>沒有符合的模板。</p>}
     {!active && !draft && message && <p role="status">{message}</p>}
-    {(active || draft) && <>{expanded && <div className="template-backdrop" onClick={close}/>}
+    {/* Keep both layers outside the sticky sidebar's stacking context. */}
+    {(active || draft) && createPortal(<>
+      {expanded && <div className="template-backdrop" onClick={close}/>}
       <section ref={popup} tabIndex={-1} role="dialog" aria-label={draft ? "編輯模板" : active?.title}
         className={expanded ? "panel template-expanded" : "panel template-popup"} style={expanded ? undefined : { left: left + 8 }}>
         <div className="row title-row"><h2>{draft ? "編輯模板" : active?.title}</h2><button type="button" onClick={close}>關閉</button></div>
@@ -186,6 +189,7 @@ export function TemplateLibrary() {
             : <p className="muted">這個模板還沒有 {language} 版本。點「編輯」即可新增。</p>}
         </>}
         {message && <p role="status">{message}</p>}
-      </section></>}
+      </section>
+    </>, document.body)}
   </section>;
 }
