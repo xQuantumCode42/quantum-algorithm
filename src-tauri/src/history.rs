@@ -22,7 +22,7 @@ struct LegacySubmission {
     verdict: Option<String>,
 }
 
-type SolvedProblems = BTreeSet<String>;
+pub(crate) type SolvedProblems = BTreeSet<String>;
 pub(crate) type Accounts = BTreeMap<String, SolvedProblems>;
 
 #[derive(Clone, Default, Deserialize)]
@@ -230,7 +230,7 @@ pub(crate) fn import_leetcode_list(app: State<App>, list: String) -> Result<usiz
     save_solved_problems(&app, "lc", &handle, problems)
 }
 
-fn leetcode_snapshot(data: &Value, handle: &str) -> Result<SolvedProblems> {
+pub(crate) fn leetcode_snapshot(data: &Value, handle: &str) -> Result<SolvedProblems> {
     let rows = data["stat_status_pairs"]
         .as_array()
         .ok_or("這份資料沒有 LeetCode 題目的完成狀態。")?;
@@ -303,7 +303,7 @@ pub(crate) fn import_leetcode_snapshot(
     save_solved_problems(&app, "lc", &handle, problems)
 }
 
-fn save_solved_problems(
+pub(crate) fn save_solved_problems(
     app: &App,
     platform: &str,
     handle: &str,
