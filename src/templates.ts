@@ -1,8 +1,16 @@
-export type Template = { id: string; title: string; category: string; code: string; guide: string };
+import { pythonTemplates, type TemplateId } from "./templates-python";
+
+export const templateLanguages = ["C++", "Python"] as const;
+export type TemplateLanguage = typeof templateLanguages[number];
+export type Template = {
+  id: string; title: string; category: string; guide: string;
+  code: Partial<Record<TemplateLanguage, string>>;
+};
 
 const groups: Template[] = [];
-function add(id: string, title: string, category: string, code: string, guide: string) {
-  groups.push({ id, title, category, code: code.trim(), guide: guide.trim() });
+function add(id: TemplateId, title: string, category: string, code: string, guide: string) {
+  const variants = { "C++": code.trim(), Python: pythonTemplates[id].trim() };
+  groups.push({ id, title, category, guide: guide.trim(), code: variants });
 }
 
 add("dsu", "並查集 DSU", "資料結構", `
@@ -335,7 +343,7 @@ O(log exponent) 時間與 O(1) 空間。mod 必須為正的 int，乘法使用 l
 
 export const builtInTemplates = groups;
 
-const extra: [string,string,string,string,string,string][] = [
+const extra: [TemplateId, string, string, string, string, string][] = [
 ["bfs","BFS 廣度優先搜尋","圖論","queue","無權圖的最短路等於最少經過的邊數。隊列先處理距離較小的點，第一次發現鄰點就是最短路。","0 連到 1、2，1 再連到 3。從 0 出發，3 在第二層，距離是 2。"],
 ["topo","拓撲排序","圖論","queue","入度是尚未完成的前置工作數。先拿入度 0 的點，再移除它的出邊。若結果少於 n，剩下的點含有環。","A、B 都指向 C。可以先拿 A 或 B，但 C 必須等兩者都處理完。"],
 ["floyd","Floyd–Warshall 全點對最短路","圖論","matrix","外層的 k 控制目前允許哪些點當中繼站。比較原路徑和先到 k 再出發的路徑。","0→2 原本要 10，0→1 和 1→2 各要 3。允許 1 作中繼後變成 6。"],
@@ -548,7 +556,7 @@ for (const [id, title, category, , principle, example] of extra) {
     ["## 原理", principle, "## 手推範例", example, "## 複雜度與使用條件", limits].join("\n\n"));
 }
 
-add("pbds-ordered-set", "PBDS ordered_set 排名與第 k 小", "GNU PBDS", `
+add("pbds-ordered-set", "有序集合排名與第 k 小", "有序集合與雜湊", `
 #include <functional>
 #include <ext/pb_ds/assoc_container.hpp>
 #include <ext/pb_ds/tree_policy.hpp>
@@ -569,16 +577,16 @@ void example_ordered_set() {
 }
 `, `
 ## 什麼時候用
-需要一邊插入或刪除數值，一邊問「多少個值比 x 小？」或「第 k 小是誰？」時，用 ordered_set 可以直接查。普通 std::set 會排序，但從頭走到第 k 個需要逐步移動迭代器。
-## 為什麼查得快
-每個樹節點記住子樹大小。找第 k 小時，先看左子樹有幾個元素。如果 k 比左邊數量小，就往左。如果剛好相等，當前節點就是答案。否則跳過左子樹和自己，再往右找。
+需要一邊插入或刪除數值，一邊問「多少個值比 x 小？」或「第 k 小是誰？」時，可以用有序集合。每個值只保留一份。
+## 如何查排名
+Python 用二分搜尋找第一個大於等於 x 的位置，這個位置就是比 x 小的元素個數。C++ 用排名樹，每個樹節點記住子樹大小。找第 k 小時，先看左子樹有幾個元素。如果 k 比左邊數量小，就往左。如果剛好相等，當前節點就是答案。否則跳過左子樹和自己，再往右找。
 ## 手推
-插入 10、30、20，排序後是 [10,20,30]。order_of_key(20) 回傳 1，因為只有 10 嚴格小於 20。order_of_key(25) 回傳 2，即使 25 沒有插入。find_by_order(0) 是最小值 10，find_by_order(3) 回傳 end()。
+插入 10、30、20，排序後是 [10,20,30]。比 20 小的數只有 1 個，比 25 小的有 2 個。從 0 開始計算位次，位置 0 是最小值 10，位置 3 已超出範圍。
 ## 複雜度與限制
-插入、刪除、排名、第 k 小都是 O(log n)，選位次從 0 開始。這份模板的鍵值不能重複。需要 GNU GCC / libstdc++ 提供的 PBDS，Apple 系統預設的 clang++ / libc++ 編譯不了。
+選位次從 0 開始。Python 用排序陣列，查排名 O(log n)、取第 k 小 O(1)、插入和刪除 O(n)。C++ 版的操作都是 O(log n)。這份模板的鍵值不能重複。C++ 版需要 GNU GCC / libstdc++ 提供的 PBDS，Apple 系統預設的 clang++ / libc++ 編譯不了。
 `);
 
-add("pbds-ordered-multiset", "PBDS ordered_multiset 重複值排名", "GNU PBDS", `
+add("pbds-ordered-multiset", "有序多重集合與重複值排名", "有序集合與雜湊", `
 #include <functional>
 #include <limits>
 #include <utility>
@@ -608,15 +616,15 @@ struct OrderedMultiset {
     auto find_by_order(Tree::size_type k) const { return values.find_by_order(k); }
 };
 `, `
-## 怎麼容納重複值
+## C++ 如何容納重複值
 每次插入 x 時，把它和唯一的流水號組成 (x,id)。pair 先比 x，再比 id，所以所有相同的 x 排在同一段，卻仍然是不同的鍵。
 ## 手推
-依序插入 7、7、3，樹的順序為 (3,2)、(7,0)、(7,1)。count_less(7) 是 1，count_equal(7) 是 2。erase_one(7) 從第一個 7 下手，留下另一個 7。find_by_order(1) 回傳迭代器，檢查和 values.end() 不同後用 it->first 取得原值。
+依序插入 7、7、3，排序後是 [3,7,7]。比 7 小的數有 1 個，等於 7 的有 2 個。刪掉一個 7 之後，位置 1 仍然是 7。
 ## 複雜度與限制
-每項常用操作 O(log n)。保持嚴格排序 std::less；less_equal 不符合 PBDS 樹的比較規則。需使用 GNU GCC / libstdc++。流水號必須保持唯一且小於 long long 最大值。
+Python 用排序陣列，查排名 O(log n)、取第 k 小 O(1)、插入和刪除 O(n)。C++ 版每項常用操作 O(log n)。保持嚴格排序 std::less；less_equal 不符合 PBDS 樹的比較規則。需使用 GNU GCC / libstdc++。流水號必須保持唯一且小於 long long 最大值。
 `);
 
-add("pbds-hash", "PBDS gp_hash_table 雜湊表", "GNU PBDS", `
+add("pbds-hash", "雜湊表與頻率統計", "有序集合與雜湊", `
 #include <ext/pb_ds/assoc_container.hpp>
 using FastCount = __gnu_pbds::gp_hash_table<int, int>;
 
@@ -628,7 +636,7 @@ int frequency_example() {
 }
 `, `
 ## 什麼時候用
-要計數或快速查鍵值，且不需要鍵值保持排序時，可以考慮 gp_hash_table。它把雜湊後的鍵放進表格；發生碰撞時，照探測規則找下一個可用位置。
+要計數或快速查鍵值，且不需要保持排序時，可以使用雜湊表。Python 使用 dict，C++ 使用 GNU 的 gp_hash_table。
 ## 手推
 依序掃描 [3,4,3]，frequency[3] 第一次建立值 0 後加到 1，第二次遇到 3 加到 2。只想查鍵是否存在時，用 find，因為 operator[] 可能建立新鍵。
 ## 複雜度與限制
@@ -665,7 +673,7 @@ long long merge_sort(std::vector<int>& a) {
 O(n log n) 時間，O(n) 額外空間。相等元素先取左側，因此排序穩定。
 `);
 
-add("heap-comparator","自訂 priority_queue 排序","C++ 工具",`
+add("heap-comparator","自訂優先佇列排序","競賽工具",`
 #include <queue>
 #include <vector>
 struct Job { int priority, arrival; };
@@ -889,7 +897,7 @@ int decimal_digits(std::uint64_t value) {
 ## 手推
 1000 除以 10 三次變 1，因此有 4 位。二進位 101 有 3 位。通常把 0 算一位。
 ## 成本
-binary_digits 使用 C++20 bit_width。decimal_digits O(log10 n)，此版本接受無號整數。
+十進位位數用反覆除法計算，時間為 O(log₁₀ n)。二進位位數可用 Python 的 bit_length 或 C++20 的 bit_width 求出。
 `);
 
 add("ext-gcd","擴展歐幾里得與線性丟番圖方程","數論",`
@@ -1327,7 +1335,7 @@ double disk_union(const std::vector<Disk>& disks) {
 O(n² log n)，使用浮點數。尺度極端或近乎相切時，容差需要依題目精度調整。
 `);
 
-add("pair-hash","pair 鍵與自訂雜湊","C++ 工具",`
+add("pair-hash","pair 鍵與自訂雜湊","競賽工具",`
 #include <cstddef>
 #include <functional>
 #include <unordered_map>
@@ -1348,7 +1356,7 @@ GridCounter cells; ++cells[{2,3}]; 能做稀疏格子的計數。查詢是否存
 平均 O(1)。雜湊碰撞不會讓不同鍵變成同一筆，容器仍會比較相等。大量惡意碰撞時可能退化。
 `);
 
-add("salted-hash","加鹽 64 位雜湊與 PBDS","GNU PBDS",`
+add("salted-hash","加鹽 64 位雜湊","有序集合與雜湊",`
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1375,7 +1383,7 @@ using GnuCounter=__gnu_pbds::gp_hash_table<std::uint64_t,int,SaltHash>;
 不是密碼學雜湊。GnuCounter 需要 GNU libstdc++；只用 StandardCounter 可移除 PBDS 的 include 和 alias。
 `);
 
-add("fast-io","快速輸入與 C++ 競賽起手式","C++ 工具",`
+add("fast-io","快速輸入與競賽起手式","競賽工具",`
 #include <iostream>
 #include <limits>
 
@@ -1405,10 +1413,10 @@ int main() {
 }
 `,`
 ## 原理
-關掉與 C I/O 的同步可減少額外工作。cin.tie(nullptr) 讓讀取時不必每次沖洗輸出。read_int 示範逐字元跳過空白、辨識符號及檢查整數溢位。
+大量讀取整數時，先把輸入放進緩衝區，可以減少讀取次數。Python 用 sys.stdin.buffer.read().split() 一次讀入所有資料，C++ 則關掉串流同步並解除 cin 和 cout 的綁定。
 ## 用法
-多數題目直接 cin >> n 就夠快。要互動時，送出詢問後手動 flush。關閉同步後避免混用 scanf 和 cin。
-## Pragma 與最佳化
+互動題需要逐次讀取資料，送出詢問後要手動 flush。Python 可改用 sys.stdin.buffer.readline()。C++ 關閉同步後避免混用 scanf 和 cin。
+## C++ 編譯選項
 優先用編譯選項 -O2 及適合的演算法。GCC 的 optimize 或 target pragma 並非標準 C++，不應硬指定評測機不保證的 SSE/AVX 指令。Ofast 也可能改變浮點語意。
 `);
 
