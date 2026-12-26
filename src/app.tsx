@@ -15,9 +15,9 @@ type AppState = {
   lc: string; cf: string; synced: number; lc_synced: number; cf_catalog: number;
   ai: { connected: boolean; registered: boolean; email: string; selected: string; models: { slug: string; name: string }[] };
 };
-type Selection = { items: Problem[]; reason: string; source?: string };
+type Selection = { items: Problem[]; reason: string; topic?: string; source?: string };
 type Exchange = { question: string; reply: string; source: string };
-type Preferences = { topic: string; platform: string; language: string; level: number; aiPick: boolean };
+type Preferences = { topic: string; platform: string; language: string; level: number; rating?: number; aiPick: boolean };
 type ImportSummary = {
   newNotes: number; duplicateNotes: number; conflictingNotes: number;
   newSolvedProblems: number; duplicateSolvedProblems: number;
@@ -27,6 +27,10 @@ const platform = { lc: "LeetCode", cf: "Codeforces" };
 const importListLabel = (judge: keyof typeof platform) => `匯入 ${platform[judge]} 題單`;
 const command = <T,>(name: string, data?: Record<string, unknown>) => invoke<T>(name, data);
 const payload = <T,>(name: string, data: object) => command<T>(name, { data });
+const codeforcesDifficulties: [string, string][] = Array.from({ length: 23 }, (_, index) => {
+  const rating = String(800 + index * 100);
+  return [rating, rating];
+});
 const stars = (level: number) => level + " ★ · " + ["Easy", "Medium", "Hard"][Math.floor((level - 1) / 3)];
 const openJudge = (platform: string, action: string, topic = "") =>
   command<void>("open_judge", { platform, action, topic });
@@ -71,6 +75,7 @@ function App() {
   const [language, setLanguage] = useState(initial.language);
   const [judge, setJudge] = useState(initial.platform);
   const [level, setLevel] = useState(String(initial.level));
+  const [rating, setRating] = useState(String(initial.rating ?? 800));
   const [practiceTopic, setPracticeTopic] = useState("binary");
   const [selection, setSelection] = useState(empty);
   const [problem, setProblem] = useState<Problem>();
@@ -123,10 +128,10 @@ function App() {
       setCf(state.cf);
       setNotesPath(state.path);
       const picks = await payload<Selection>("recommend", {
-        topic: initial.topic, platform: initial.platform, language: initial.language, level: initial.level,
+        topic: initial.topic, platform: initial.platform, language: initial.language, level: initial.platform === "cf" ? initial.rating ?? 800 : initial.level,
       });
       setSelection(picks);
-      choose(picks.items[0], initial.language, initial.topic);
+      choose(picks.items[0], initial.language, picks.topic ?? initial.topic);
     }
     void init().catch(error);
   }, []);
@@ -152,11 +157,13 @@ function App() {
   function recommend() {
     if (!confirmSwitch()) return;
     void run("正在選題…", async () => {
-      const preferences = { topic, platform: judge, language, level: Number(level), aiPick };
-      const picks = await payload<Selection>("recommend", { ...preferences, ai: !!data?.ai.connected && aiPick });
+      const preferences = { topic, platform: judge, language, level: Number(level), rating: Number(rating), aiPick };
+      const picks = await payload<Selection>("recommend", {
+        ...preferences, level: judge === "cf" ? Number(rating) : preferences.level, ai: !!data?.ai.connected && aiPick,
+      });
       localStorage.setItem(preferencesKey, JSON.stringify(preferences));
       setSelection(picks);
-      choose(picks.items[0], language, topic);
+      choose(picks.items[0], language, picks.topic ?? topic);
     });
   }
 
@@ -164,7 +171,7 @@ function App() {
     void run("正在匯出備份…", async () => {
       const path = await save({ title: "匯出個人歷史題庫", defaultPath: "quantum-algorithm-backup.json", filters: backupFilters });
       if (!path) return;
-      await command("export_backup", { path, preferences: { topic, platform: judge, language, level: Number(level), aiPick } });
+      await command("export_backup", { path, preferences: { topic, platform: judge, language, level: Number(level), rating: Number(rating), aiPick } });
       notify("已匯出個人歷史題庫。");
     });
   }
@@ -186,6 +193,7 @@ function App() {
       setJudge(preferences.platform);
       setLanguage(preferences.language);
       setLevel(String(preferences.level));
+      setRating(String(preferences.rating ?? 800));
       setAiPick(preferences.aiPick);
       localStorage.setItem(preferencesKey, JSON.stringify(preferences));
       const state = await command<AppState>("app_state");
@@ -279,9 +287,11 @@ function App() {
       <span className="badge">{data.ai.connected ? "ChatGPT 已連結" : "本機模式"}</span></header>
     <form className="filters panel" onSubmit={e => { e.preventDefault(); recommend(); }}>
       <Select label="程式語言" options={data.languages.map(l => [l, l])} value={language} change={setLanguage}/>
-      <Select label="主題" options={Object.entries(data.topics).map(([id, tag]) => [id, tag.name + " · " + tag.slug])} value={topic} change={setTopic}/>
+      <Select label="主題" options={[["random", "隨機主題"], ...Object.entries(data.topics).map(([id, tag]): [string, string] => [id, tag.name + " · " + tag.slug])]} value={topic} change={setTopic}/>
       <Select label="平台" options={[["all", "全部平台"], ...Object.entries(platform)]} value={judge} change={setJudge}/>
-      <Select label="起始難度" options={Array.from({ length: 9 }, (_, i) => [String(i + 1), stars(i + 1)])} value={level} change={setLevel}/>
+      {judge === "cf"
+        ? <Select label="Codeforces 難度" options={codeforcesDifficulties} value={rating} change={setRating}/>
+        : <Select label="起始難度" options={Array.from({ length: 9 }, (_, i) => [String(i + 1), stars(i + 1)])} value={level} change={setLevel}/>}
       <button className="primary" disabled={!!busy}>推薦下一題</button>
       {data.ai.connected && <label className="check"><input type="checkbox" checked={aiPick} onChange={e => setAiPick(e.target.checked)}/> 讓 AI 參考近期筆記選題</label>}
     </form>
@@ -290,10 +300,10 @@ function App() {
         <h2>推薦題目</h2><p className="reason">{selection.reason}</p>
         {selection.items.map(p => <button key={p.id} type="button" className="candidate" aria-pressed={p.id === problem?.id}
           disabled={!!busy} onClick={() => { if (p.id !== problem?.id && confirmSwitch()) choose(p, practiceLanguage, practiceTopic); }}>
-          <span>{p.title}</span><small>{platform[p.platform]} · {stars(p.level)}{p.rating && " (" + p.rating + ")"} · {data.focuses[p.focus]}</small>
+          <span>{p.title}</span><small>{platform[p.platform]} · {p.rating ?? stars(p.level)} · {data.focuses[p.focus]}</small>
         </button>)}
         <div className="row action-row">
-          {judge !== "cf" && <button type="button" onClick={() => void run("正在開啟題庫…", () => openJudge("lc", "catalog", topic))}>LeetCode 主題題庫 ↗</button>}
+          {judge !== "cf" && topic !== "random" && <button type="button" onClick={() => void run("正在開啟題庫…", () => openJudge("lc", "catalog", topic))}>LeetCode 主題題庫 ↗</button>}
           {judge !== "lc" && <button type="button" disabled={!!busy} onClick={() => void run("正在更新 Codeforces 題庫…", async () => {
             const count = await command<number>("refresh_codeforces_catalog");
             await refresh();

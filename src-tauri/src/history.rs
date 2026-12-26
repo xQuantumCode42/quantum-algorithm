@@ -340,15 +340,18 @@ pub(crate) struct Preferences {
     platform: String,
     language: String,
     level: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rating: Option<u16>,
     ai_pick: bool,
 }
 
 impl Preferences {
     fn validate(&self, app: &App) -> Result<()> {
-        if app.catalog.topics.contains_key(&self.topic)
+        if (self.topic == "random" || app.catalog.topics.contains_key(&self.topic))
             && ["all", "lc", "cf"].contains(&self.platform.as_str())
             && LANGUAGES.contains(&self.language.as_str())
             && (1..=9).contains(&self.level)
+            && self.rating.is_none_or(|rating| (800..=3000).contains(&rating) && rating % 100 == 0)
         {
             return Ok(());
         }
@@ -580,6 +583,7 @@ mod tests {
                 platform: "all".into(),
                 language: "Python3".into(),
                 level: 2,
+                rating: None,
                 ai_pick: false,
             },
             lc: "learner".into(),
