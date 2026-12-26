@@ -588,7 +588,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, open_problem, open_notes,
             history::export_backup, history::preview_backup, history::import_backup, history::import_platform, history::import_leetcode_list,
             history::import_leetcode_snapshot,
-            judges::open_judge, judges::refresh_codeforces_catalog, practice::cpp_check, practice::import_samples,
+            judges::open_judge, judges::refresh_codeforces_catalog, practice::check_solution, practice::practice_content,
             chatgpt::chatgpt_sign_in, chatgpt::chatgpt_sign_out, chatgpt::chatgpt_model])
         .run(tauri::generate_context!())
         .expect("無法啟動 Quantum Algorithm");
