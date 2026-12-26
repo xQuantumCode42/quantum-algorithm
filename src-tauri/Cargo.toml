@@ -23,8 +23,14 @@ sha2 = "0.10"
 jsonwebtoken = "9.3"
 tokio = { version = "1", features = ["net", "io-util", "time", "sync"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
 
 [profile.release]
 strip = true
 
+[target."cfg(unix)".dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }

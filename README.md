@@ -18,6 +18,11 @@ Windows x64 桌面版。從 GitHub Releases 取得執行檔後雙擊開啟。系
 - [C++ 編輯器](docs/screenshots/02-editor.png) 使用本機 PATH 中的 clang++ 或 g++。執行測資會在本機以目前使用者的權限執行程式，請只執行可信任的程式碼。可自行輸入測資，或[載入測資並畫圖](docs/screenshots/03-graph.png)。
 - [練習筆記](docs/screenshots/04-notes.png) 的「接續練習」會還原已儲存的程式碼、測資、對話與圖形。側欄的 [C++ 模板](docs/screenshots/07-library.png) 可依名稱或分類搜尋，也可新增或匯入自己的檔案。
 - 在[設定](docs/screenshots/05-settings.png)先儲存平台帳號，再開啟 [LeetCode 匯入視窗](docs/screenshots/06-import.png) 或同步 Codeforces。截圖使用示範資料。
+## 本機工具鏈（Windows x64）
+
+在「設定 → 本機工具鏈」可分別安裝 C++（LLVM-MinGW）、Python 3（CPython 嵌入版）與 Java（Temurin JDK 17）。下載後會先驗證 SHA-256。安裝完成即可回練習工作區執行測資，Python 和 Python3 共用同一套直譯器。
+
+在專案內執行時，下載、解壓縮與安裝都在專案根目錄的 `.toolchains` 下。獨立版放在執行檔旁的 `.toolchains`。實際路徑會顯示在設定頁。App 優先使用這些本機版本，各語言的環境設定只套用在執行的子程序。尚未安裝時會沿用原本可用的工具。
 
 ## 從原始碼建置
 
