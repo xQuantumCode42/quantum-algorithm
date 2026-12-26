@@ -12,6 +12,12 @@ Windows x64 桌面版。從 GitHub Releases 取得執行檔後雙擊開啟。系
 - 筆記預設放在 App 的本機資料目錄下。可在設定切換到 Obsidian vault 或專案既有的 notes/。
 - 從「練習筆記」刪除的檔案會移到筆記資料夾內的 .quantum-trash。要復原時，把 Markdown 檔移回筆記資料夾即可。
 
+## 本機工具鏈（Windows x64）
+
+在「設定 → 本機工具鏈」可分別安裝 C++（LLVM-MinGW）、Python 3（CPython 嵌入版）與 Java（Temurin JDK 17）。下載後會先驗證 SHA-256。安裝完成即可回練習工作區執行測資，Python 和 Python3 共用同一套直譯器。
+
+在專案內執行時，下載、解壓縮與安裝都在專案根目錄的 `.toolchains` 下。獨立版放在執行檔旁的 `.toolchains`。實際路徑會顯示在設定頁。App 優先使用這些本機版本，各語言的環境設定只套用在執行的子程序。尚未安裝時會沿用原本可用的工具。
+
 ## 從原始碼建置
 
 安裝 Node.js、Rust，以及對應平台的 Tauri [建置工具](https://v2.tauri.app/start/prerequisites/)。

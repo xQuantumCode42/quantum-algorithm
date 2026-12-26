@@ -23,6 +23,7 @@ sha2 = "0.10"
 jsonwebtoken = "9.3"
 tokio = { version = "1", features = ["net", "io-util", "time", "sync"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
 
 [profile.release]
 strip = true

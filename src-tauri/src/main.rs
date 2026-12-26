@@ -3,6 +3,7 @@
 mod chatgpt;
 mod judges;
 mod practice;
+mod toolchains;
 mod history;
 
 use chrono::Local;
@@ -589,6 +590,7 @@ fn main() {
             history::export_backup, history::preview_backup, history::import_backup, history::import_platform, history::import_leetcode_list,
             history::import_leetcode_snapshot,
             judges::open_judge, judges::refresh_codeforces_catalog, practice::check_solution, practice::practice_content,
+            toolchains::toolchain_status, toolchains::install_toolchain,
             chatgpt::chatgpt_sign_in, chatgpt::chatgpt_sign_out, chatgpt::chatgpt_model])
         .run(tauri::generate_context!())
         .expect("無法啟動 Quantum Algorithm");

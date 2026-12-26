@@ -59,6 +59,7 @@ fn capture(
 }
 
 fn java_command(name: &str) -> Command {
+    if let Some(tool) = crate::toolchains::command("Java", name) { return tool; }
     if let Some(home) = std::env::var_os("JAVA_HOME") {
         let tool = std::path::PathBuf::from(home).join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         if tool.is_file() { return Command::new(tool); }
@@ -89,7 +90,8 @@ fn java_class(code: &str) -> Result<String> {
 }
 
 fn python() -> Command {
-    let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
+    let mut cmd = crate::toolchains::command("Python", "python")
+        .unwrap_or_else(|| Command::new(if cfg!(windows) { "python" } else { "python3" }));
     cmd.args(["-I", "-X", "utf8"]);
     cmd
 }
@@ -119,13 +121,21 @@ impl Program {
             }
             "C++" => {
                 fs::write(path.join("main.cpp"), code).map_err(crate::io_error)?;
-                let compiler = ["clang++", "g++"].into_iter().find(|name| {
-                    let mut probe = Command::new(name);
-                    hide_console(&mut probe);
-                    probe.arg("--version").stdout(Stdio::null()).stderr(Stdio::null())
-                        .status().is_ok_and(|s| s.success())
-                }).ok_or("請安裝 clang++ 或 g++ 並加入 PATH。")?;
-                let mut check = Command::new(compiler);
+                let local = crate::toolchains::command("C++", "clang++");
+                let mut check = if let Some(mut compiler) = local {
+                    if execute {
+                        compiler.arg("-static");
+                    }
+                    compiler
+                } else {
+                    let compiler = ["clang++", "g++"].into_iter().find(|name| {
+                        let mut probe = Command::new(name);
+                        hide_console(&mut probe);
+                        probe.arg("--version").stdout(Stdio::null()).stderr(Stdio::null())
+                            .status().is_ok_and(|s| s.success())
+                    }).ok_or("請到「設定 → 本機工具鏈」安裝 C++。")?;
+                    Command::new(compiler)
+                };
                 check.args(["-std=c++20", "-Wall", "-Wextra", "-pedantic", "main.cpp"]);
                 if execute {
                     check.args(["-o", "solution"]);
@@ -184,12 +194,8 @@ pub async fn check_solution(language: String, code: String, cases: Option<Vec<Ca
         let path = dir.path();
         let (program, mut compile) = Program::prepare(&language, &code, path, cases.is_some())?;
         compile.stdin(Stdio::null());
-        let help = match program {
-            Program::Java(_) => "請安裝 JDK 17，並設定 JAVA_HOME 或將 javac 和 java 加入 PATH。",
-            Program::Python => "請安裝 Python 3，並將直譯器加入 PATH。",
-            Program::Cpp => "請安裝 clang++ 或 g++ 並加入 PATH。",
-        };
-        let (ok, limited, out, err) = capture(compile, path, 25).map_err(|e| format!("{e} {help}"))?;
+        let (ok, limited, out, err) = capture(compile, path, 25)
+            .map_err(|e| format!("{e} 請到「設定 → 本機工具鏈」安裝或檢查 {language}。"))?;
         let diagnostics = if limited {
             format!("編譯超過時間或輸出上限。\n{err}{out}")
         } else {
