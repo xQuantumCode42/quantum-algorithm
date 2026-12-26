@@ -574,6 +574,41 @@ pub(crate) fn import_backup(app: State<App>, path: PathBuf, digest: String) -> R
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires public LeetCode and Codeforces API access"]
+    fn live_platform_imports_persist_unique_problems() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = App {
+            dir: temp.path().to_owned(),
+            settings: std::sync::Mutex::new(Settings {
+                cf: "MikeMirzayanov".into(),
+                lc: "lee215".into(),
+                ..Settings::default()
+            }),
+            catalog: serde_json::from_str(include_str!("../catalog.json")).unwrap(),
+            history_io: Default::default(),
+            chatgpt: Default::default(),
+            chatgpt_restore_attempted: Default::default(),
+            remote: Default::default(),
+            added: Default::default(),
+            http: reqwest::Client::builder().timeout(Duration::from_secs(40)).build().unwrap(),
+        };
+        tauri::async_runtime::block_on(async {
+            let cf = fetch_codeforces(&app, "MikeMirzayanov").await.unwrap();
+            let lc = fetch_leetcode(&app, "lee215").await.unwrap();
+            for (judge, handle, problems) in [("cf", "MikeMirzayanov", cf), ("lc", "lee215", lc)] {
+                assert!(!problems.is_empty());
+                assert!(problems.iter().all(|id| id.starts_with(&format!("{judge}:"))));
+                let count = save_solved_problems(&app, judge, handle, problems.clone()).unwrap();
+                assert_eq!(count, problems.len());
+                assert_eq!(save_solved_problems(&app, judge, handle, problems.clone()).unwrap(), 0);
+                let saved: Settings = serde_json::from_slice(&fs::read(temp.path().join(".quantum-settings.json")).unwrap()).unwrap();
+                assert_eq!(solved(&saved, judge), Some(&problems));
+                println!("{judge}: {count} unique solved problems, 0 duplicates added on re-import");
+            }
+        });
+    }
+
     fn backup() -> Backup {
         Backup {
             format: FORMAT.into(),
