@@ -38,9 +38,38 @@ Windows x64 桌面版。從 GitHub Releases 取得執行檔後雙擊開啟。系
 - 工作區隨視窗寬度展開。選題、搜尋、推薦由上往下排在練習區上方。點「收合選題」可讓題面與編輯器移到上方，點「展開選題」即可重新選題。
 - **整體介面**可用側欄的 − / + 或 Ctrl 加減鍵調到 80%～150%。點百分比或按 Ctrl+0 還原為 100%。
 - **程式碼字級**可用編輯器工具列的 − / + 調到 10～32px。點中間的數字還原為 15px。全螢幕也能調整。App 會分別記住介面縮放與程式碼字級。
-- 拖曳題面和編輯器間的分隔線調整寬度，拖曳編輯器底部調整高度。按兩下分隔線恢復自動適應視窗。Tab 縮排、Shift+Tab 反向縮排，Ctrl+Space 開啟補全。常見容器輸入成員存取符號即可看到建議。每題的計時器預設 20 分鐘。
+- 拖曳題面和編輯器間的分隔線調整寬度，拖曳編輯器底部調整高度。按兩下分隔線恢復自動適應視窗。Tab 縮排、Shift+Tab 反向縮排，Ctrl+Space 呼叫目前語言的補全引擎。每題的計時器預設 20 分鐘。
 - Python 3、Java、C++ 可本機執行，每次最多 12 組測資，每組限時 2 秒。一般程式從標準輸入讀取。LeetCode 支援載入題目函式簽名及呼叫 Solution 方法，每個參數一行 JSON。樹、鏈結串列、原地修改、互動和特殊判題需自行處理輸入與比對。程式會以目前使用者權限執行，請只執行可信任的程式碼。
 - 側欄「演算法模板」收錄 60 個模板，預設 C++，可切換 Python 和 Java。複製與編輯會使用選取的語言。
+
+## 編輯器補全
+
+工具列「補全」會顯示目前的引擎。輸入成員存取符號或按 Ctrl+Space 取得建議，按 ↑ / ↓ 選擇，再按 Enter 或 Tab 套用。未選取時 Tab 仍縮排，Enter 仍換行，Esc 關閉選單。候選由各語言套件提供；找不到伺服器時會顯示缺少的指令，安裝後按「重試」。
+
+C++ 請先確認工具列顯示 **clangd**。例如已有 `#include <iostream>` 和 `using namespace std;`，在 `main` 裡輸入 `ios::sy` 就能看到 `sync_with_stdio` 的參數；沒有引入 std 名稱空間時請用 `std::ios::sy`。App 使用 C++20，並沿用本機編譯的 `bits/stdc++.h` 備援。
+
+| 語言 | 補全來源 |
+| --- | --- |
+| C、C++ | LLVM `clangd`。優先尋找 App 安裝的 LLVM 工具鏈，再找本機執行檔；只有 GCC 時需另裝 clangd |
+| Java | Eclipse JDT LS（`jdtls`）與相容的 JDK |
+| Python、Python 3、Pandas | Pyright（`pyright-langserver`） |
+| JS、Vanilla JS、React、TypeScript | `typescript-language-server` 與 TypeScript |
+| Bash、PHP | `bash-language-server`、`intelephense` |
+| C#、Ruby、Swift、Go | `csharp-ls`、`ruby-lsp`、`sourcekit-lsp`、`gopls` |
+| Scala、Kotlin、Rust | `metals`、`kotlin-language-server`、`rust-analyzer` |
+| Racket、Erlang、Elixir、Dart | `racket -l racket-langserver`、`erlang_ls`、`elixir-ls`、`dart language-server` |
+| MySQL、MS SQL Server、Oracle、PostgreSQL | 內附 `@codemirror/lang-sql` 的 MySQL、MSSQL、PLSQL、PostgreSQL 方言補全，無須資料庫連線 |
+
+桌面版透過 `@codemirror/lsp-client` 和本機語言伺服器交換目前編輯文件。每次練習使用獨立暫存目錄，切換題目、語言或離開編輯器時關閉伺服器。標準函式庫、第三方套件和專案層級的補全仍取決於本機 SDK 與語言伺服器支援。
+
+- 可把對應伺服器的執行檔與相依檔放在 `.toolchains/lsp/bin`，或將官方啟動程式加入 PATH。各伺服器另行安裝，不會隨單一 EXE 複製。
+- 使用 Node.js 22.22.2 以上版本時，可在專案根目錄或可攜版 EXE 旁執行下列指令，將常用 Node 套件裝在 App 目錄內：
+
+```powershell
+npm install --prefix .toolchains/lsp --save-exact --ignore-scripts pyright@1.1.414 typescript@5.9.3 typescript-language-server@6.1.0 bash-language-server@5.8.1 intelephense@1.18.5
+```
+
+- Java 也可將 Eclipse JDT LS 解壓到 `.toolchains/lsp/jdtls`（下方有 `plugins` 和各平台設定）。App 優先使用選定的 JDK，再找 `.toolchains/lsp/runtime/bin/java` 和 PATH 中的 Java。請依伺服器版本選擇相容的 JVM。
 
 ## 本機工具鏈
 
