@@ -6,3 +6,5 @@ src-tauri/target/
 *.exe
 *.app/
 /release/
+
+/.toolchains/
