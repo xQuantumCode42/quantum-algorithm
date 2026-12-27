@@ -38,14 +38,16 @@ try {
 $output = Join-Path $root "release/$version"
 $baseName = "Quantum-Algorithm-$version-windows-x64"
 $exeName = "$baseName.exe"
+$webName = "$baseName-Web.exe"
 $zipName = "$baseName.zip"
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $exePath = Join-Path $output $exeName
 $zipPath = Join-Path $output $zipName
 
 Copy-Item -LiteralPath $binary.FullName -Destination $exePath -Force
+Copy-Item -LiteralPath $exePath -Destination (Join-Path $output $webName) -Force
 Compress-Archive -LiteralPath $exePath -DestinationPath $zipPath -Force
-$checksums = foreach ($name in $exeName, $zipName) {
+$checksums = foreach ($name in $exeName, $webName, $zipName) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $output $name) -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name"
 }

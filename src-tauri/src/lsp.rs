@@ -269,7 +269,7 @@ impl Servers {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
-    id: String,
+    pub(crate) id: String,
     name: String,
     language_id: String,
     root_uri: String,
