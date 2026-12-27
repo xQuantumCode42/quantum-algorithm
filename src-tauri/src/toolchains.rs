@@ -41,7 +41,7 @@ fn install_dir(exe: &Path) -> Result<PathBuf> {
     Ok(base.join(".toolchains"))
 }
 
-fn root() -> Result<PathBuf> {
+pub(crate) fn root() -> Result<PathBuf> {
     install_dir(&std::env::current_exe().map_err(io_error)?)
 }
 
@@ -90,6 +90,14 @@ fn selected(root: &Path, language: &str) -> Option<&'static Package> {
     let key = fs::read_to_string(selection_path(root, language)).unwrap_or_default();
     let available = || PACKAGES.iter().filter(|p| p.language == language && p.local(root).is_some());
     available().find(|p| p.folder == key).or_else(|| available().next())
+}
+
+/// LLVM-MinGW ships clangd next to clang++. GCC distributions may not include it.
+pub fn clangd(root: &Path) -> Option<PathBuf> {
+    let active = selected(root, "C++");
+    active.into_iter().chain(PACKAGES.iter().filter(|p| p.language == "C++"))
+        .map(|p| p.bin(&root.join(&p.folder)).join(format!("clangd{}", std::env::consts::EXE_SUFFIX)))
+        .find(|path| path.is_file())
 }
 
 // Absolute paths and child-only overrides isolate compilers without mutating the desktop environment.

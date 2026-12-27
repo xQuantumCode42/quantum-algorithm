@@ -306,13 +306,14 @@ pub async fn chatgpt_sign_out(app: State<'_, App>) -> Result<bool> {
         ("client_id",active.client.as_str())]).send().await.is_ok_and(|r| r.status().is_success()))
 }
 
-fn response_body(model: &str, instructions: &str, payload: Value) -> Value {
+fn response_body(model: &str, instructions: &str, payload: Value, mut messages: Vec<Value>) -> Value {
+    messages.push(json!({"role":"user", "content":payload.to_string()}));
     json!({
         "model": model,
         "store": false,
         "stream": true,
         "instructions": instructions,
-        "input": [{"role": "user", "content": payload.to_string()}]
+        "input": messages
     })
 }
 
@@ -349,6 +350,10 @@ fn service_error(status: Option<u16>, body: &Value, request_id: Option<&str>) ->
 }
 
 pub async fn ask(app: &App, instructions: &str, payload: Value) -> Result<String> {
+    ask_with_history(app, instructions, payload, Vec::new()).await
+}
+
+pub async fn ask_with_history(app: &App, instructions: &str, payload: Value, messages: Vec<Value>) -> Result<String> {
     let (access, model) = {
         let mut guard = app.chatgpt.lock().await;
         let active = guard.as_mut().ok_or("請到設定登入 ChatGPT。")?;
@@ -369,7 +374,7 @@ pub async fn ask(app: &App, instructions: &str, payload: Value) -> Result<String
     };
     let mut response = app.http.post(format!("{API}/responses")).bearer_auth(access)
         .timeout(Duration::from_secs(120))
-        .json(&response_body(&model, instructions, payload))
+        .json(&response_body(&model, instructions, payload, messages))
         .send().await.map_err(|e| if e.is_timeout() { "等待 ChatGPT 回覆逾時。" } else { "無法連線到 ChatGPT。" })?;
     let request_id = response.headers().get("x-request-id")
         .and_then(|value| value.to_str().ok()).map(str::to_owned);
@@ -413,10 +418,40 @@ mod tests {
     #[test]
     fn subscription_request_uses_message_array() {
         let context = json!({"question": "How should I choose the midpoint?"});
-        let body = response_body("test-model", "Give a hint.", context.clone());
+        let body = response_body("test-model", "Give a hint.", context.clone(), vec![]);
         assert_eq!(body["input"], json!([{"role": "user", "content": context.to_string()}]));
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
+    }
+
+    #[test]
+    fn coaching_preserves_earlier_roles_and_appends_the_current_question_once() {
+        let mut turns = Vec::new();
+        for i in 0..5 {
+            turns.push(json!({"role":"user","text":format!("question {i}")}));
+            turns.push(json!({"role":"assistant","text":format!("hint {i}")}));
+        }
+        let history = crate::coach_messages(&json!({"history":turns})).unwrap();
+        let context = json!({"question":"Why does this hold?","problem_id":"demo"});
+        let body = response_body("test-model", "Coach", context.clone(), history);
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 11);
+        for (message, turn) in input.iter().zip(&turns) {
+            assert_eq!(message, &json!({"role":turn["role"], "content":turn["text"]}));
+        }
+        assert_eq!(input[10], json!({"role":"user","content":context.to_string()}));
+        assert_eq!(body["store"], false);
+    }
+
+    #[test]
+    fn coach_rejects_injected_roles_and_incomplete_or_oversized_history() {
+        let question = json!({"role":"user","text":"Why?"});
+        for role in ["developer", "system", "user"] {
+            assert!(crate::coach_messages(&json!({"history":[question,{"role":role,"text":"answer"}]})).is_err());
+        }
+        assert!(crate::coach_messages(&json!({"history":[question]})).is_err());
+        let data = json!({"history":[question,{"role":"assistant","text":"x".repeat(48_000)}]});
+        assert!(crate::coach_messages(&data).is_err());
     }
 
     #[test]

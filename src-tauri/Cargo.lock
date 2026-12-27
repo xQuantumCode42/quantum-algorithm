@@ -2896,6 +2896,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dom_query 0.28.0",
+ "dunce",
  "flate2",
  "jsonwebtoken",
  "keyring",
