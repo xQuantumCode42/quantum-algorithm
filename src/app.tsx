@@ -7,6 +7,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
@@ -78,7 +79,7 @@ function Markdown({ text }: { text: string }) {
   const math = text.replace(/(`+)[\s\S]*?\1|\\\[([\s\S]*?)\\\]|\\\(([^\n]*?)\\\)/g,
     (match, code, block, inline) => code ? match : block !== undefined ? "\n\n$$\n" + block + "\n$$\n\n" : "$" + inline + "$");
   return <div className="markdown">
-    <ReactMarkdown skipHtml remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]} components={{
+    <ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={{
       a: ({ children }) => <span>{children}</span>,
       img: ({ src, alt }) => typeof src === "string" && /^https:\/\//i.test(src)
         ? <img src={src} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer"/>
