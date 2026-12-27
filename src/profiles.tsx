@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { invoke, save, open } from "./transport";
+import { invoke } from "@tauri-apps/api/core";
+import { save, open } from "@tauri-apps/plugin-dialog";
 import {
   device as localStorage,
   durableStorage,

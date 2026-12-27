@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod chatgpt;
-mod web;
 mod lsp;
 mod judges;
 mod practice;
@@ -617,26 +616,16 @@ fn switch_profile(app: State<ActiveProfile>, window: tauri::AppHandle, id: Strin
 }
 
 fn main() {
-    let web_mode = std::env::args_os().any(|a| a == "--web")
-        || std::env::current_exe().ok().and_then(|p| p.file_stem()?.to_str().map(|s| s.to_ascii_lowercase()))
-            .is_some_and(|name| name.ends_with("-web"));
-    let mut context = tauri::generate_context!();
-    if web_mode {
-        // Keep a blank host window for the existing LeetCode login cookie jar.
-        let main = &mut context.config_mut().app.windows[0];
-        main.visible = false;
-        main.url = tauri::WebviewUrl::App("host.html".into());
-    }
     tauri::Builder::default()
         .manage(lsp::Servers::default())
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<lsp::Servers>().clear();
             }
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(move |window| {
+        .setup(|window| {
             let root = match std::env::var_os("QUANTUM_ALGORITHM_DATA_DIR").map(PathBuf::from) {
                 Some(path) if path.is_absolute() => path,
                 _ => window.path().app_local_data_dir()?,
@@ -674,7 +663,6 @@ fn main() {
                 catalog,
                 http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(40)).build()?,
             });
-            if web_mode { web::start(window.handle().clone())?; }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![active_profile, switch_profile, app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, open_problem, open_notes,
@@ -684,7 +672,7 @@ fn main() {
             lsp::start_language_server, lsp::language_server_send, lsp::stop_language_server,
             toolchains::toolchain_status, toolchains::install_toolchain,
             chatgpt::chatgpt_sign_in, chatgpt::chatgpt_sign_out, chatgpt::chatgpt_model])
-        .run(context)
+        .run(tauri::generate_context!())
         .expect("無法啟動 Quantum Algorithm");
 }
 
@@ -733,3 +721,4 @@ mod note_tests {
         assert_eq!(fs::read_to_string(archived.path().join(file)).unwrap(), text);
     }
 }
+

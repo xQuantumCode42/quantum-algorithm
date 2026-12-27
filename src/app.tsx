@@ -5,9 +5,10 @@ import { Statement, type Details } from "./statement";
 import { Toolchains } from "./toolchains";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { invoke, open, save, browser } from "./transport";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -46,7 +47,7 @@ type Workspace = {
 
 const platform = { lc: "LeetCode", cf: "Codeforces" };
 const importListLabel = (judge: keyof typeof platform) => `匯入 ${platform[judge]} 題單`;
-const command = invoke;
+const command = <T,>(name: string, data?: Record<string, unknown>) => invoke<T>(name, data);
 const payload = <T,>(name: string, data: object) => command<T>(name, { data });
 const codeforcesDifficulties: [string, string][] = Array.from({ length: 23 }, (_, index) => {
   const rating = String(800 + index * 100);
@@ -118,11 +119,6 @@ function InterfaceZoom() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
-    if (browser) {
-      document.documentElement.style.setProperty("zoom", String(zoom/100));
-      localStorage.setItem(zoomKey,String(zoom));
-      return;
-    }
     getCurrentWebview().setZoom(zoom / 100).then(() => {
       if (!active) return;
       setFailed(false);
@@ -307,7 +303,7 @@ function App() {
 
   useEffect(() => {
     if (!problem || (!hasContent && !noteFile.current && !queuedSnapshot.current)) return;
-    const timer = window.setTimeout(() => { void persistNote().catch(() => {}); }, browser ? 80 : 500);
+    const timer = window.setTimeout(() => { void persistNote().catch(() => {}); }, 500);
     return () => window.clearTimeout(timer);
   }, [problem, noteContent, hasContent]);
 
@@ -317,16 +313,6 @@ function App() {
   const flushNote = useRef(persistNote);
   flushNote.current = persistNote;
   useEffect(() => {
-    if (browser) {
-      const flush = () => { void flushNote.current().catch(error); };
-      const hide = () => { if (document.hidden) flush(); };
-      document.addEventListener("visibilitychange", hide);
-      globalThis.addEventListener("pagehide", flush);
-      return () => {
-        document.removeEventListener("visibilitychange", hide);
-        globalThis.removeEventListener("pagehide", flush);
-      };
-    }
     const window = getCurrentWindow();
     let closing = false;
     const unsubscribe = window.onCloseRequested(async event => {
@@ -589,7 +575,7 @@ function App() {
   function importBackup() {
     void run("正在讀取備份…", async () => {
       const path = await open({ title: "匯入 JSON 備份", filters: backupFilters });
-      if (!path || Array.isArray(path)) return;
+      if (typeof path !== "string") return;
       const { digest, summary } = await command<{ digest: string; summary: ImportSummary }>("preview_backup", { path });
       const preview = [
         `練習筆記：新增 ${summary.newNotes} 筆、重複 ${summary.duplicateNotes} 筆、衝突 ${summary.conflictingNotes} 筆。`,
@@ -915,7 +901,7 @@ function App() {
           <label className="field">問AI問題<textarea placeholder={data.ai.connected && exchanges.length ? "接著問，例如：剛才的提示可以用第一組範例說明嗎？" : "例如：我的搜尋區間什麼時候應該停止？"} rows={2}
             value={question} maxLength={6000} onChange={e => setQuestion(e.target.value)}/></label>
           <div className="row action-row">
-            <button className="primary" disabled={!!busy || !question.trim()}>{"送出問題"}</button>
+            <button className="primary" disabled={!!busy || !question.trim()}>送出問題</button>
             <span className="question-status" role="status">{busy?.location === "question" && busy.label}</span>
             {!showNote && <button type="button" onClick={() => setShowNote(true)}>記下這次練習</button>}
           </div>
@@ -1005,7 +991,7 @@ function App() {
           <button type="button" disabled={!data.lc} onClick={() => void run("正在開啟個人頁…", () => openJudge("lc", "profile"))}>開啟已儲存的個人頁 ↗</button>
           <button type="button" disabled={!!busy} onClick={syncLeetcode}>{importListLabel("lc")}</button>
         </div>
-        <p className="muted">已記錄 {data.lc_synced} 道完成題。{"首次完整同步請在 App 登入 LeetCode。之後按一下即可同步。"}</p>
+        <p className="muted">已記錄 {data.lc_synced} 道完成題。首次完整同步請在 App 登入 LeetCode。之後按一下即可同步。</p>
         <button className="text-button" type="button" onClick={openLeetcodeImport}>從檔案或文字匯入</button>
         <label className="field">Codeforces handle<input value={cf} onChange={e => setCf(e.target.value)} maxLength={50}/></label>
         <div className="row action-row">
@@ -1056,11 +1042,6 @@ function App() {
           setPage(id);
         }}><span aria-hidden="true">{icon}</span>{name}</button>)}</nav>
       <InterfaceZoom/>
-      {browser && <button className="text-button" type="button" disabled={!!busy} onClick={()=>void run("正在結束練習…",async()=>{
-        await persistNote();
-        await command("exit_web");
-        document.getElementById("root")!.textContent="進度已儲存。可關閉這個分頁，或雙擊 Web 啟動檔再次進入。";
-      })}>結束網頁版</button>}
       <TemplateLibrary/>
     </aside>
     <main>{!durableStorage() && <p role="alert" className="panel">瀏覽器禁止本機儲存，請在關閉前至設定下載進度檔。若要切換個人檔案，請先允許儲存。</p>}

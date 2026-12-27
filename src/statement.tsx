@@ -1,5 +1,5 @@
 import { createElement, useMemo, useState, type ReactNode } from "react";
-import { invoke } from "./transport";
+import { invoke } from "@tauri-apps/api/core";
 import katex from "katex";
 import type { TestCase } from "./practice";
 

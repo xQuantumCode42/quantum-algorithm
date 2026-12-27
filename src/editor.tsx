@@ -1,7 +1,7 @@
 import { adapt, slug } from "./leetcode-runner";
 import type { Details } from "./statement";
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "./transport";
+import { invoke } from "@tauri-apps/api/core";
 import { basicSetup } from "codemirror";
 import { EditorView, keymap } from "@codemirror/view";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
