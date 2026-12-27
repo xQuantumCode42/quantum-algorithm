@@ -8,7 +8,8 @@ import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { indentLess, indentMore, insertTab } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import { acceptCompletion, autocompletion, startCompletion } from "@codemirror/autocomplete";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { editorTheme } from "./appearance";
+import { storage as localStorage } from "./storage";
 import { ResizeBar } from "./practice-controls";
 import { dialects, languageTools } from "./language-tools";
 import { attachServer, type CompletionStatus } from "./completion";
@@ -42,7 +43,7 @@ function CodePane({ language, code, change, fontSize, status, restart }: Pick<Pr
       doc: code,
       extensions: [
         EditorView.cspNonce.of(document.querySelector<HTMLStyleElement>("#editor-theme")?.nonce ?? ""),
-        basicSetup, oneDark, languageTools(language), EditorState.tabSize.of(4), indentUnit.of("    "),
+        basicSetup, editorTheme(), languageTools(language), EditorState.tabSize.of(4), indentUnit.of("    "),
         autocompletion({ selectOnOpen: false, filterStrict: true, interactionDelay: 0 }),
         provider.of(dialects[language] ? [] : autocompletion({ override: [] })),
         EditorView.contentAttributes.of({ "aria-label": language + " 程式碼", spellcheck: "false" }),

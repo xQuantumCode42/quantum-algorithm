@@ -1,3 +1,4 @@
+import { storage as localStorage } from "./storage";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";

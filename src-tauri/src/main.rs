@@ -590,6 +590,31 @@ fn open_notes(window: tauri::AppHandle, app: State<App>) -> Result<()> {
     window.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
 }
 
+struct ActiveProfile {
+    root: PathBuf,
+    profile: String,
+}
+
+fn profile_dir(root: &Path, id: &str) -> Result<PathBuf> {
+    if id == "default" { return Ok(root.to_owned()); }
+    let uuid = uuid::Uuid::parse_str(id).map_err(|_| "無效的個人檔案識別碼。")?;
+    if uuid.to_string() != id { return fail("無效的個人檔案識別碼。"); }
+    Ok(root.join("profiles").join(id))
+}
+
+#[tauri::command]
+fn active_profile(app: State<ActiveProfile>) -> String {
+    app.profile.clone()
+}
+
+#[tauri::command]
+fn switch_profile(app: State<ActiveProfile>, window: tauri::AppHandle, id: String) -> Result<()> {
+    let next = profile_dir(&app.root, &id)?;
+    fs::create_dir_all(&next).map_err(io_error)?;
+    write_atomic(&app.root.join(".qa-active-profile"), &id)?;
+    window.restart()
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(lsp::Servers::default())
@@ -601,10 +626,16 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|window| {
-            let dir = match std::env::var_os("QUANTUM_ALGORITHM_DATA_DIR").map(PathBuf::from) {
+            let root = match std::env::var_os("QUANTUM_ALGORITHM_DATA_DIR").map(PathBuf::from) {
                 Some(path) if path.is_absolute() => path,
                 _ => window.path().app_local_data_dir()?,
             };
+            let profile = match fs::read_to_string(root.join(".qa-active-profile")) {
+                Ok(id) => id,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => "default".into(),
+                Err(err) => return Err(err.into()),
+            };
+            let dir = profile_dir(&root, &profile)?;
             let settings_path = dir.join(".quantum-settings.json");
             let mut settings: Settings = match fs::read(&settings_path) {
                 Ok(data) => serde_json::from_slice(&data)?,
@@ -622,6 +653,7 @@ fn main() {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error.into()),
             };
+            window.manage(ActiveProfile { root, profile });
             window.manage(App {
                 dir, settings: Mutex::new(settings), history_io: Mutex::new(()),
                 chatgpt: tokio::sync::Mutex::new(None),
@@ -633,7 +665,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, open_problem, open_notes,
+        .invoke_handler(tauri::generate_handler![active_profile, switch_profile, app_state, save_settings, search_problems, add_linked_problem, recommend, coach, reopen_problem, save_note, delete_note, open_problem, open_notes,
             history::export_backup, history::preview_backup, history::import_backup, history::import_platform, history::import_leetcode_list,
             history::import_leetcode_snapshot,
             judges::open_judge, judges::refresh_codeforces_catalog, practice::check_solution, practice::practice_content, practice::translate_problem, leetcode::sync_leetcode, leetcode::refresh_catalog, leetcode::leetcode_login,
@@ -647,6 +679,17 @@ fn main() {
 #[cfg(test)]
 mod note_tests {
     use super::*;
+
+    #[test]
+    fn profiles_keep_the_original_root_and_confine_new_files() {
+        let root = std::path::Path::new("practice-data");
+        assert_eq!(super::profile_dir(root, "default").unwrap(), root);
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(super::profile_dir(root, &id).unwrap(), root.join("profiles").join(&id));
+        for invalid in ["", ".", "../notes", "profiles", "C:\\other", &id.to_uppercase()] {
+            assert!(super::profile_dir(root, invalid).is_err());
+        }
+    }
 
     #[test]
     fn problem_links_resolve_to_catalog_ids() {

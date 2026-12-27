@@ -1,3 +1,6 @@
+import { Appearance, initializeAppearance, PlatformMark } from "./appearance";
+import { ProfilesPanel } from "./profiles";
+import { storage as localStorage, durableStorage, useProfile, portableSettings, restoreSettings } from "./storage";
 import { Statement, type Details } from "./statement";
 import { Toolchains } from "./toolchains";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -16,11 +19,12 @@ import { PracticeTimer, ResizeBar } from "./practice-controls";
 import { Graph, type GraphFormat, type TestCase } from "./practice";
 import { TemplateLibrary } from "./template-library";
 import "./style.css";
+import "./appearance.css";
 
 type Page = "practice" | "notes" | "settings";
 type Mode = "hint" | "solution";
-type Problem = { id: string; title: string; platform: "lc" | "cf"; topic: string; level: number; focus: string; rating?: number };
-type Note = { problem: string; topic: string; language: string; date: string; result: string; focus: string; observation: string; workspace?: Workspace };
+export type Problem = { id: string; title: string; platform: "lc" | "cf"; topic: string; level: number; focus: string; rating?: number };
+export type Note = { problem: string; topic: string; language: string; date: string; result: string; focus: string; observation: string; workspace?: Workspace };
 type AppState = {
   problems: Problem[]; topics: Record<string, { name: string; slug: string; cf: string }>; focuses: Record<string, string>;
   results: [string, string][]; languages: string[]; notes: [string, Note][]; path: string;
@@ -29,8 +33,8 @@ type AppState = {
 };
 type Selection = { eligible?: number; target?: number; items: Problem[]; reason: string; topic?: string; source?: string };
 type Exchange = { question: string; reply: string; source: string };
-type Preferences = { topic: string; platform: string; language: string; level: number; rating?: number; aiPick: boolean };
-type ImportSummary = {
+export type Preferences = { topic: string; platform: string; language: string; level: number; rating?: number; aiPick: boolean };
+export type ImportSummary = {
   newNotes: number; duplicateNotes: number; conflictingNotes: number;
   newSolvedProblems: number; duplicateSolvedProblems: number;
 };
@@ -178,6 +182,7 @@ function conversationHistory(exchanges: Exchange[]) {
 }
 
 function App() {
+  const [, repaint] = useState(0);
   const [data, setData] = useState<AppState>();
   const [page, setPage] = useState<Page>("practice");
   const [topic, setTopic] = useState("random");
@@ -244,6 +249,7 @@ function App() {
   const queuedSnapshot = useRef("");
   const writeQueue = useRef<Promise<unknown>>(Promise.resolve());
   const session = useRef(0);
+  const interacted = useRef(false);
   const attemptedSample = useRef("");
   const workspace: Workspace = { drafts, code, statement, question, exchanges, mode, cases, graph, graphFormat, directed };
   const noteContent = JSON.stringify({ observation, focus, result, language: practiceLanguage, workspace });
@@ -388,7 +394,15 @@ function App() {
           ? view.practiceLanguage : restoredLanguage, view.practiceTopic ?? restoredTopic, state.notes, view.file);
         setShowNote(view.showNote === true);
       } else if (!Object.prototype.hasOwnProperty.call(view, "problem")) {
+        // Catalog sync can take seconds. Let the user open settings or a saved
+        // note immediately, and never replace a manual selection made during sync.
+        setData(state);
+        setCatalogStatus("正在更新題庫…");
         const failures = await command<string[]>("refresh_catalog", {platform: restoredJudge}).catch(e=>[String(e)]);
+        if (interacted.current) {
+          setCatalogStatus("");
+          return;
+        }
         if (failures.length) {
           setCatalogStatus(failures.join(" · "));
           setData(state);
@@ -398,6 +412,7 @@ function App() {
         setCatalogStatus("已更新題庫 · " + new Date().toLocaleTimeString());
         const picks = await payload<Selection>("recommend", { topic: restoredTopic, platform: restoredJudge,
           language: restoredLanguage, auto: adaptive, level: Number(restoredJudge === "cf" ? restoredRating : restoredJudge === "lc" ? 2 + 3 * Math.floor((Number(restoredLevel)-1)/3) : restoredLevel) });
+        if (interacted.current) return;
         setSelection(picks);
         setShortlistOpen(true);
         activateProblem(picks.items[0], restoredLanguage, picks.topic ?? restoredTopic, state.notes);
@@ -549,9 +564,10 @@ function App() {
 
   function exportBackup() {
     void run("正在匯出備份…", async () => {
+      await persistNote();
       const path = await save({ title: "匯出個人歷史題庫", defaultPath: "quantum-algorithm-backup.json", filters: backupFilters });
       if (!path) return;
-      await command("export_backup", { path, preferences: { topic, platform: judge, language, level: Number(level), rating: Number(rating), aiPick } });
+      await command("export_backup", { path, workspaceSettings: portableSettings(), preferences: { topic, platform: judge, language, level: Number(level), rating: Number(rating), aiPick } });
       notify("已匯出個人歷史題庫。");
     });
   }
@@ -567,7 +583,8 @@ function App() {
         "同名異內容的筆記會另存副本。備份中的推薦偏好會套用到練習工作區。",
       ].join("\n\n");
       if (!window.confirm(preview + "\n\n確定合併備份？")) return;
-      const result = await command<{ preferences: Preferences; summary: ImportSummary }>("import_backup", { path, digest });
+      await persistNote();
+      const result = await command<{ preferences: Preferences; summary: ImportSummary; workspaceSettings?: Record<string,string> }>("import_backup", { path, digest });
       const preferences = result.preferences;
       setTopic(preferences.topic);
       setJudge(preferences.platform);
@@ -576,6 +593,11 @@ function App() {
       setRating(String(preferences.rating ?? 800));
       setAiPick(preferences.aiPick);
       localStorage.setItem(preferencesKey, JSON.stringify(preferences));
+      if(result.workspaceSettings && confirm("同時還原個人外觀、自訂模板及工作區？目前偏好將由備份取代。")){
+        restoreSettings(result.workspaceSettings);
+        location.reload();
+        return;
+      }
       const state = await command<AppState>("app_state");
       setData(state);
       setLc(state.lc);
@@ -698,7 +720,7 @@ function App() {
   let content: ReactNode = <p className="muted">{status ? "無法載入工作區。" : "正在開啟工作區…"}</p>;
   if (data && page === "practice") content = <div className="practice-layout">
     <div className="practice-options" id="practice-options" hidden={!!problem && hidePicker}>
-      <header className="heading"><div><h1>下一題，練哪裡？</h1><p>從上次卡住的地方出發，用一道題驗證自己的理解。</p></div>
+      <header className="heading"><div><PlatformMark header/><h1>下一題，練哪裡？</h1><p>從上次卡住的地方出發，用一道題驗證自己的理解。</p></div>
         <span className="badge">{data.ai.connected ? "ChatGPT 已連結" : "本機模式"}</span></header>
       <div className="row adaptive-controls">
         <label className="check"><input type="checkbox" checked={adaptive} onChange={e => {
@@ -918,7 +940,7 @@ function App() {
       return [p?.title, n.problem, n.observation, data.focuses[n.focus], n.language].join(" ").toLowerCase().includes(find.trim().toLowerCase());
     });
     const current = notes.find(([file]) => file === viewNote) || notes[0];
-    content = <><header className="heading"><div><h1>練習筆記</h1><p className="path">{data.path}</p></div></header>
+    content = <><header className="heading"><div><PlatformMark header/><h1>練習筆記</h1><p className="path">{data.path}</p></div></header>
       <div className="row" role="group" aria-label="歷史紀錄操作">
         <button type="button" disabled={!!busy} onClick={importBackup}>匯入 JSON 備份</button>
         <button type="button" disabled={!!busy} onClick={exportBackup}>匯出個人歷史題庫</button>
@@ -946,8 +968,10 @@ function App() {
   }
 
   if (data && page === "settings") content = <>
-    <header className="heading"><div><h1>設定</h1><p>管理本機工具鏈、筆記路徑、刷題平台和 AI 教練。</p></div></header>
+    <header className="heading"><div><PlatformMark header/><h1>設定</h1><p>自訂外觀、個人檔案與練習環境。</p></div></header>
     <div className="settings-grid">
+      <Appearance changed={()=>repaint(n=>n+1)}/>
+      <ProfilesPanel persist={persistNote} preferences={{ topic, platform: judge, language, level: Number(level), rating: Number(rating), aiPick }}/>
       <Toolchains/>
       <form className="panel" onSubmit={e => { e.preventDefault(); void run("正在儲存設定…", async () => {
         await persistNote();
@@ -1008,8 +1032,8 @@ function App() {
     </div></>;
 
   const feedback = (busy?.location === "page" && busy.label) || (status && <span className={status.error ? "error" : "success"}>{status.text}</span>);
-  return <div className="app">
-    <aside className="sidebar"><div className="brand"><span className="logo" aria-hidden="true">Q</span><span>Quantum<br/>Algorithm</span></div>
+  return <div className="app" onPointerDownCapture={()=>{interacted.current=true}} onKeyDownCapture={()=>{interacted.current=true}}>
+    <aside className="sidebar"><PlatformMark/><div className="brand"><span className="logo" aria-hidden="true"><PlatformMark logo/>Q</span><span>Quantum<br/>Algorithm</span></div>
       <nav aria-label="工作區">{pages.map(([id, icon, name]) => <button key={id} aria-current={page === id ? "page" : undefined}
         onClick={async () => {
           if (id !== "practice" && !await confirmSwitch()) return;
@@ -1020,7 +1044,8 @@ function App() {
       <InterfaceZoom/>
       <TemplateLibrary/>
     </aside>
-    <main><div ref={pageStatus} className="status" aria-live="polite">{feedback}</div>
+    <main>{!durableStorage() && <p role="alert" className="panel">瀏覽器禁止本機儲存，請在關閉前至設定下載進度檔。若要切換個人檔案，請先允許儲存。</p>}
+      <div ref={pageStatus} className="status" aria-live="polite">{feedback}</div>
       {content}</main>
     <dialog className="panel import-dialog" ref={leetcodeDialog} aria-labelledby="leetcode-title">
       <div className="row title-row"><h2 id="leetcode-title">匯入 LeetCode 題單</h2>
@@ -1065,5 +1090,11 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<App/>);
-
+async function start() {
+  useProfile(await invoke<string>("active_profile"));
+  await initializeAppearance();
+  createRoot(document.getElementById("root")!).render(<App/>);
+}
+void start().catch(reason=>{
+  document.getElementById("root")!.textContent = "啟動失敗。"+String(reason);
+});
