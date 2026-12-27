@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke, connectLanguage } from "./transport";
 import { autocompletion } from "@codemirror/autocomplete";
 import { LSPClient, serverCompletionSource, type Transport } from "@codemirror/lsp-client";
 import { Compartment } from "@codemirror/state";
@@ -18,7 +18,7 @@ export type CompletionStatus = { label: string; retry?: boolean };
 export function attachServer(view: EditorView, slot: Compartment, language: string,
   status: (state: CompletionStatus) => void,
 ) {
-  const events = new Channel<string | null>();
+  const events = { onmessage: (_message: string | null) => {} };
   let client: LSPClient | undefined;
   let session: Server | undefined;
   let stopped = false;
@@ -42,7 +42,7 @@ export function attachServer(view: EditorView, slot: Compartment, language: stri
 
   async function start() {
     status({ label: "連線中…" });
-    const server = await invoke<Server>("start_language_server", {language, events});
+    const server = await connectLanguage<Server>(language, events);
     if (!server) throw new Error("未收到語言伺服器的連線資訊。");
     if (stopped) {
       await invoke("stop_language_server", { id: server.id });

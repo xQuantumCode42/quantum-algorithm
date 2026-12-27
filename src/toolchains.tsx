@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./transport";
 
 type Tool = { id: string; url: string; sha256: string; version: string; bytes: number; installed: boolean };
 type Catalog = {
