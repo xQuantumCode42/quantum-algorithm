@@ -1,3 +1,4 @@
+import { storage as localStorage } from "./storage";
 import { useEffect, useState } from "react";
 
 type Clock = { minutes: number; remaining: number; deadline: number };

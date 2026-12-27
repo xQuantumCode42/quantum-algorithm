@@ -361,6 +361,10 @@ impl Preferences {
 
 #[derive(Deserialize, Serialize)]
 struct Backup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_settings: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    linked_problems: Vec<super::Problem>,
     format: String,
     version: u32,
     preferences: Preferences,
@@ -408,13 +412,17 @@ pub(crate) fn export_backup(
     app: State<App>,
     path: PathBuf,
     preferences: Preferences,
-) -> Result<()> {
+    workspace_settings: Option<BTreeMap<String, String>>,
+    expected_digest: Option<String>,
+) -> Result<String> {
     preferences.validate(&app)?;
     let _history = app.history_io.lock().unwrap();
     let notes = read_notes(&app.notes_path())?;
     let codeforces_catalog = judges::read_cache(&app.dir)?;
     let settings = app.settings.lock().unwrap();
     let backup = Backup {
+        workspace_settings,
+        linked_problems: app.added.lock().unwrap().clone(),
         format: FORMAT.into(),
         version: VERSION,
         preferences,
@@ -426,7 +434,14 @@ pub(crate) fn export_backup(
         codeforces_catalog,
     };
     let contents = serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())?;
-    write_atomic(&path, &contents)
+    if let Some(expected) = expected_digest {
+        let bytes = fs::read(&path).map_err(io_error)?;
+        if format!("{:x}", Sha256::digest(bytes)) != expected {
+            return fail("雲端檔案已有更新。請先載入再上傳。");
+        }
+    }
+    write_atomic(&path, &contents)?;
+    Ok(format!("{:x}", Sha256::digest(contents.as_bytes())))
 }
 
 fn read_backup(app: &App, path: &Path) -> Result<(Backup, String)> {
@@ -441,6 +456,14 @@ fn read_backup(app: &App, path: &Path) -> Result<(Backup, String)> {
         .legacy_history
         .migrate(&backup.cf, &mut backup.solved_problems);
     backup.preferences.validate(app)?;
+    for p in &backup.linked_problems {
+        if !super::problem_link(&p.url).is_some_and(|(id, platform, _)| id == p.id && platform == p.platform)
+            || !app.catalog.topics.contains_key(&p.topic)
+            || p.title.len() > 800 || p.id.len() > 150
+        {
+            return fail("備份包含無效的自訂題目。");
+        }
+    }
     if [&backup.lc, &backup.cf]
         .into_iter()
         .any(|handle| !handle.is_empty() && !judges::identifier(handle))
@@ -565,21 +588,27 @@ pub(crate) fn import_backup(app: State<App>, path: PathBuf, digest: String) -> R
                 .map_err(|e| io_error(e.error))?;
         }
     }
+    if !backup.linked_problems.is_empty() {
+        let mut added = app.added.lock().unwrap();
+        let mut combined = added.clone();
+        for problem in backup.linked_problems {
+            if !combined.iter().any(|p| p.id == problem.id) { combined.push(problem); }
+        }
+        write_atomic(&app.dir.join("added-problems.json"), &serde_json::to_string(&combined).map_err(|e| e.to_string())?)?;
+        *added = combined;
+    }
     app.persist(&next)?;
     *settings = next;
-    Ok(json!({ "summary": summary, "preferences": backup.preferences }))
+    Ok(json!({ "summary": summary, "preferences": backup.preferences, "workspaceSettings": backup.workspace_settings }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "requires public LeetCode and Codeforces API access"]
-    fn live_platform_imports_persist_unique_problems() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = App {
-            dir: temp.path().to_owned(),
+    fn fixture(dir: &Path) -> App {
+        App {
+            dir: dir.to_owned(),
             settings: std::sync::Mutex::new(Settings {
                 cf: "MikeMirzayanov".into(),
                 lc: "lee215".into(),
@@ -592,7 +621,35 @@ mod tests {
             remote: Default::default(),
             added: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(40)).build().unwrap(),
-        };
+        }
+    }
+
+    #[test]
+    fn workspace_preferences_round_trip_and_older_backups_still_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = fixture(temp.path());
+        let mut data = backup();
+        data.preferences.topic = "random".into();
+        data.workspace_settings = Some(BTreeMap::from([("practice:appearance".into(), "{}".into())]));
+        let path = temp.path().join("progress.json");
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let (restored, digest) = read_backup(&app, &path).unwrap();
+        assert_eq!(digest.len(), 64);
+        assert_eq!(restored.workspace_settings, data.workspace_settings);
+        let mut previous = serde_json::to_value(data).unwrap();
+        previous.as_object_mut().unwrap().remove("workspace_settings");
+        previous.as_object_mut().unwrap().remove("linked_problems");
+        fs::write(&path, previous.to_string()).unwrap();
+        let (old, _) = read_backup(&app, &path).unwrap();
+        assert!(old.workspace_settings.is_none());
+        assert!(old.linked_problems.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires public LeetCode and Codeforces API access"]
+    fn live_platform_imports_persist_unique_problems() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = fixture(temp.path());
         tauri::async_runtime::block_on(async {
             let cf = fetch_codeforces(&app, "MikeMirzayanov").await.unwrap();
             let lc = fetch_leetcode(&app, "lee215").await.unwrap();
@@ -611,6 +668,8 @@ mod tests {
 
     fn backup() -> Backup {
         Backup {
+            workspace_settings: None,
+            linked_problems: Vec::new(),
             format: FORMAT.into(),
             version: VERSION,
             preferences: Preferences {
