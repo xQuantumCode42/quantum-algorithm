@@ -806,7 +806,7 @@ function App() {
           <div className="row mode-row"><div className="segment" aria-label="教練模式">
             <button aria-pressed={mode === "hint"} disabled={!!busy} onClick={() => setMode("hint")}>思路模式</button>
             <button aria-pressed={mode === "solution"} disabled={!!busy || !data.ai.connected} onClick={() => setMode("solution")}>解答模式</button>
-          </div><small>{mode === "hint" ? (data.ai.connected ? "一次給一個方向" : "目前使用內建提示") : "完整程式碼與測例"}</small></div>
+          </div><small>{mode === "hint" ? (data.ai.connected ? "接續討論，提示下一步" : "目前使用內建提示") : "直接解答，明確要求時才給完整程式碼"}</small></div>
         </div>
         <details className="section"><summary>補充題意與 AI 程式碼審閱</summary>
           <label className="field">題意、限制或函式簽名<textarea rows={3} value={statement} maxLength={10000} onChange={e => setStatement(e.target.value)}/></label>
