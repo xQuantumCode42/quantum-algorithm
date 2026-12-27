@@ -66,14 +66,18 @@ details .field,.settings-grid .field { margin-top: 10px; }
 details button { margin-top: 8px; }
 .settings-grid p { margin-top: 6px; font-size: .86rem; }
 .editor,.code-block { font-family: "IBM Plex Mono", Consolas, monospace; font-size: .91rem; }
-.chat { display: grid; gap: 15px; }
+.chat, .exchange { display: grid; grid-template-columns: minmax(0, 1fr); }
+.chat { gap: 15px; }
 .chat:not(:empty) { margin-top: 13px; }
-.exchange { display: grid; gap: 6px; }
+.exchange { gap: 6px; }
 .turn { border-radius: 9px; background: #222c35; padding: 11px 13px; }
 .turn.user { background: #25332c; }
 .turn > strong { display: block; margin-bottom: 3px; font-size: .84rem; }
-.markdown { min-width: 0; }
-.markdown { overflow-wrap: anywhere; }
+.markdown { min-width: 0; overflow-wrap: anywhere; }
+.markdown table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 12px 0; }
+.markdown :is(th,td) { padding: 7px 12px; border: 1px solid var(--border); white-space: nowrap; }
+.markdown th { background: var(--sidebar); }
+.markdown tbody tr:nth-child(even) { background: #ffffff05; }
 .markdown :is(p,ul,ol,blockquote,h1,h2,h3) { margin: 6px 0; }
 .markdown h1 { font-size: 1.3rem; }
 .markdown h2 { font-size: 1.12rem; }

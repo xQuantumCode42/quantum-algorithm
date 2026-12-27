@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Graph } from "./practice";
 import { builtInTemplates, templateLanguages, type Template, type TemplateLanguage } from "./templates";
 
@@ -178,7 +179,7 @@ export function TemplateLibrary() {
             {!expanded && <button type="button" onClick={() => setExpanded(true)}>詳細解說</button>}
             <button type="button" onClick={() => { setDraft({ ...active }); setExpanded(true); }}>編輯</button>
           </div>
-          {expanded && <div className="markdown"><ReactMarkdown skipHtml
+          {expanded && <div className="markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}
             urlTransform={url => allowedImage.test(url) ? url : ""}
             components={{
               img: ({ src, alt }) => src ? <img src={src} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer"/> : null,
