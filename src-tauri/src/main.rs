@@ -435,6 +435,16 @@ fn coach_messages(data: &Value) -> Result<Vec<Value>> {
     Ok(messages)
 }
 
+fn coach_instruction(task: &str, mode: &str) -> &'static str {
+    if task == "draft" {
+        "根據實際討論寫一小段第一人稱學習觀察及下一次要驗證的觀念。不要虛構通過或執行結果。"
+    } else if mode == "hint" {
+        "思路模式：接續討論，優先釐清這一輪的疑問。追問上一個提示時，直接解釋卡住的那一步；使用者提出推論時，先判斷推論是否成立，再視需要給一個下一步提示。不必每次都反問。保留解題空間，不揭露完整解法、程式碼或完整虛擬碼。"
+    } else {
+        "解答模式：接續討論，直接回答本輪問題。可以完整解釋解法，但追問概念、推導或除錯時，只說明相關部分，必要時附最小程式片段。只有本輪明確要求完整程式碼時，才提供符合語言及平台格式的完整程式碼。先前要求過整份程式不代表本輪也需要。複雜度、邊界案例和測例只在與本輪問題相關時補充。"
+    }
+}
+
 #[tauri::command]
 async fn coach(app: State<'_, App>, data: Value) -> Result<Value> {
     let problem = app.problem(&text(&data, "problem", 150)?)?;
@@ -460,13 +470,7 @@ async fn coach(app: State<'_, App>, data: Value) -> Result<Value> {
         } else { &problem.hint };
         return Ok(json!({"reply":hint,"source":"內建提示"}));
     }
-    let instruction = if task == "draft" {
-        "根據實際討論寫一小段第一人稱學習觀察及下一次要驗證的觀念。不要虛構通過或執行結果。"
-    } else if mode == "hint" {
-        "思路模式，每次提供一個引導問題或提示。不可提供完整演算法、程式碼或完整虛擬碼。"
-    } else {
-        "解答模式，提供符合語言及平台格式的可提交程式碼、複雜度及邊界案例。"
-    };
+    let instruction = coach_instruction(&task, &mode);
     let official_statement = if task != "draft" {
         practice::problem_statement(&problem).await
     } else { None };

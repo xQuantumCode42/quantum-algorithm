@@ -1,5 +1,11 @@
 # Quantum Algorithm Desktop
 
+## 教練模式
+
+兩種模式都會延續同一題的討論。思路模式會協助釐清推論並視需要提示下一步。解答模式可以直接講解解法，追問時只回答相關部分。本輪明確要求完整程式碼時，才會請教練提供整份程式。
+
+## 桌面版
+
 Windows x64 桌面版。從 GitHub Releases 取得執行檔後雙擊開啟。系統需要 Microsoft Edge WebView2 Runtime。Windows 版使用 Tauri、React、TypeScript 和 Rust。
 
 - 下拉選單收錄 LeetCode 官方列出的語言及題庫標籤。每個標籤可開啟官方主題頁。內建 LeetCode 題目是精選子集。
